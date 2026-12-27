@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Charges — Suivi Garage{% endblock %}
+{% block content %}
+
+<div class="section-header">
+  <h1>Charges d'exploitation {{ year }}</h1>
+  <form method="get" action="{{ url_for('charges_liste') }}" class="year-form">
+    <label for="annee">Année</label>
+    <select id="annee" name="annee" onchange="this.form.submit()">
+      {% for a in annees %}<option value="{{ a }}" {{ 'selected' if a == year else '' }}>{{ a }}</option>{% endfor %}
+    </select>
+  </form>
+</div>
+<p class="muted">
+  Saisissez ici les dépenses de l'entreprise (hors achat des pièces, déjà saisi sur chaque chantier).
+  Elles viennent en déduction du bénéfice. Tant que vous n'êtes pas assujetti à la TVA, la TVA payée
+  est comptée dans le coût ; une fois assujetti, seul le montant HT est déduit.
+  {% if reset_date.year > 1970 %}Seules les charges postérieures au {{ reset_date.strftime('%d/%m/%Y') }} (dernière remise à zéro) sont comptées.{% endif %}
+</p>
+
+<section class="card">
+  <h2>Ajouter une charge</h2>
+  <form method="post" action="{{ url_for('charges_ajouter') }}" class="settings-form">
+    <div class="two-col">
+      <div>
+        <label for="date_charge">Date</label>
+        <input type="date" id="date_charge" name="date_charge" value="{{ aujourdhui.isoformat() }}" required>
+        <label for="libelle">Libellé</label>
+        <input type="text" id="libelle" name="libelle" placeholder="Ex : Assurance RC pro 2026" required>
+        <label for="categorie">Catégorie</label>
+        <select id="categorie" name="categorie">
+          {% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="montant_ht">Montant HT (€)</label>
+        <input type="text" inputmode="decimal" id="montant_ht" name="montant_ht" placeholder="Ex : 480,00" required>
+        <label for="montant_tva">Dont TVA payée (€), optionnel</label>
+        <input type="text" inputmode="decimal" id="montant_tva" name="montant_tva" placeholder="Ex : 96,00">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Enregistrer la charge</button>
+  </form>
+</section>
+
+<section class="totals-card">
+  <div class="stat">
+    <div class="stat-label">Total déductible {{ year }}</div>
+    <div class="stat-value stat-highlight">{{ total | euros }}</div>
+  </div>
+  {% for cat, montant in par_categorie %}
+  <div class="stat">
+    <div class="stat-label">{{ cat }}</div>
+    <div class="stat-value">{{ montant | euros }}</div>
+  </div>
+  {% endfor %}
+</section>
+
+<section class="card">
+  <h2>Détail</h2>
+  {% if charges|length == 0 %}
+    <p class="empty">Aucune charge enregistrée pour {{ year }}.</p>
+  {% else %}
+  <div class="table-wrap">
+  <table class="table small">
+    <thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th><th class="num">HT</th><th class="num">TVA</th><th class="num">Déductible</th><th></th></tr></thead>
+    <tbody>
+    {% for c in charges %}
+      <tr>
+        <td>{{ c.date_charge | datefr }}</td>
+        <td>{{ c.libelle }}</td>
+        <td>{{ c.categorie or '—' }}</td>
+        <td class="num">{{ c.montant_ht | euros }}</td>
+        <td class="num">{{ c.montant_tva | euros }}{% if c.tva_recuperable and c.montant_tva %} <span class="muted">(récupérable)</span>{% endif %}</td>
+        <td class="num">{{ c.deductible | euros }}</td>
+        <td>
+          <form method="post" action="{{ url_for('charges_supprimer', charge_id=c.id) }}" onsubmit="return confirm('Supprimer cette charge ?');">
+            <button type="submit" class="btn btn-small btn-danger">Suppr.</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+{% endblock %}

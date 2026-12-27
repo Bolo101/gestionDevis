@@ -2,36 +2,89 @@
 {% block title %}Clients — Suivi Garage{% endblock %}
 {% block content %}
 
-<div class="section-header">
-  <h1>Clients</h1>
-  <a class="btn btn-primary" href="{{ url_for('client_nouveau') }}">+ Nouveau client</a>
-</div>
+<h1>Carnet clients</h1>
+<p class="muted">
+  Enregistrez vos clients pour les sélectionner en un clic sur un chantier. Chaque fiche donne
+  accès au <strong>suivi client</strong> : tous ses chantiers (commerciaux et solidaires), son
+  kilométrage et ses montants.
+</p>
 
-{% if clients|length == 0 %}
-  <p class="empty">Aucun client enregistré pour le moment.</p>
-{% else %}
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Nom</th>
-        <th>Téléphone</th>
-        <th>Email</th>
-        <th>Ville</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for c in clients %}
-      <tr>
-        <td><a href="{{ url_for('client_detail', client_id=c.id) }}">{{ c.nom }}</a></td>
-        <td>{{ c.telephone or '—' }}</td>
-        <td>{{ c.email or '—' }}</td>
-        <td>{{ c.ville or '—' }}</td>
-        <td><a class="btn btn-small" href="{{ url_for('client_detail', client_id=c.id) }}">Dossier</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-{% endif %}
+<section class="card">
+  <h2>Ajouter un client</h2>
+  <form method="post" action="{{ url_for('clients_ajouter') }}" class="settings-form">
+    <div class="two-col">
+      <div>
+        <label for="nom">Nom / raison sociale</label>
+        <input type="text" id="nom" name="nom" required>
+        <label for="adresse">Adresse</label>
+        <input type="text" id="adresse" name="adresse">
+        <div class="two-col">
+          <div><label for="code_postal">Code postal</label><input type="text" id="code_postal" name="code_postal"></div>
+          <div><label for="ville">Ville</label><input type="text" id="ville" name="ville"></div>
+        </div>
+      </div>
+      <div>
+        <label for="email">Email</label>
+        <input type="text" id="email" name="email">
+        <label for="telephone">Téléphone</label>
+        <input type="text" id="telephone" name="telephone">
+        <label for="siret">SIRET (si client professionnel)</label>
+        <input type="text" id="siret" name="siret">
+        <label for="notes">Notes (optionnel)</label>
+        <input type="text" id="notes" name="notes">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Ajouter le client</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Clients enregistrés</h2>
+  {% if clients|length == 0 %}
+    <p class="empty">Aucun client enregistré pour le moment.</p>
+  {% else %}
+    {% for c in clients %}
+    <details class="client-item">
+      <summary>
+        {{ c.nom }}{% if c.ville %} — {{ c.ville }}{% endif %}
+        <span class="muted small">
+          · {{ c.nb_chantiers }} chantier{{ 's' if c.nb_chantiers > 1 else '' }}
+          {% if c.nb_solidaires %}dont {{ c.nb_solidaires }} solidaire{{ 's' if c.nb_solidaires > 1 else '' }}{% endif %}
+        </span>
+      </summary>
+      <p><a class="btn btn-small btn-primary" href="{{ url_for('client_suivi', client_id=c.id) }}">Ouvrir le suivi client</a></p>
+      <form method="post" action="{{ url_for('clients_modifier', client_id=c.id) }}" class="settings-form">
+        <div class="two-col">
+          <div>
+            <label>Nom / raison sociale</label>
+            <input type="text" name="nom" value="{{ c.nom }}" required>
+            <label>Adresse</label>
+            <input type="text" name="adresse" value="{{ c.adresse or '' }}">
+            <div class="two-col">
+              <div><label>Code postal</label><input type="text" name="code_postal" value="{{ c.code_postal or '' }}"></div>
+              <div><label>Ville</label><input type="text" name="ville" value="{{ c.ville or '' }}"></div>
+            </div>
+          </div>
+          <div>
+            <label>Email</label>
+            <input type="text" name="email" value="{{ c.email or '' }}">
+            <label>Téléphone</label>
+            <input type="text" name="telephone" value="{{ c.telephone or '' }}">
+            <label>SIRET</label>
+            <input type="text" name="siret" value="{{ c.siret or '' }}">
+            <label>Notes</label>
+            <input type="text" name="notes" value="{{ c.notes or '' }}">
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-small">Enregistrer</button>
+      </form>
+      <form method="post" action="{{ url_for('clients_supprimer', client_id=c.id) }}"
+            onsubmit="return confirm('Supprimer ce client du carnet ?');" style="margin-top:8px;">
+        <button type="submit" class="btn btn-small btn-danger">Supprimer ce client</button>
+      </form>
+    </details>
+    {% endfor %}
+  {% endif %}
+</section>
 
 {% endblock %}

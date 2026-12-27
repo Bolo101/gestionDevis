@@ -5,19 +5,32 @@
   <h1>Nouveau chantier</h1>
   <form method="post" action="{{ url_for('chantier_nouveau') }}">
     <label for="nom">Nom du chantier</label>
-    <input type="text" id="nom" name="nom" placeholder="Ex : Vidange + freins - Peugeot 208" required>
+    <input type="text" id="nom" name="nom" placeholder="Ex : Révision complète + freins avant" required>
 
     <label for="client_id">Client existant (optionnel)</label>
     <select id="client_id" name="client_id">
-      <option value="">— Aucun —</option>
+      <option value="">— Nouveau client / à saisir ensuite —</option>
       {% for c in clients %}
-        <option value="{{ c.id }}">{{ c.nom }}</option>
+        <option value="{{ c.id }}">{{ c.nom }}{% if c.ville %} ({{ c.ville }}){% endif %}</option>
       {% endfor %}
     </select>
 
-    <p class="muted" style="margin: 0.8rem 0 0.3rem;">OU créer un nouveau client à la volée :</p>
-    <label for="nouveau_client_nom">Nom du nouveau client (optionnel)</label>
-    <input type="text" id="nouveau_client_nom" name="nouveau_client_nom" placeholder="Ex : Dupont Jean">
+    <label for="client">Ou nom du client (si non enregistré)</label>
+    <input type="text" id="client" name="client" placeholder="Nom du client">
+
+    <label for="kilometrage">Kilométrage du véhicule (km)</label>
+    <input type="text" inputmode="numeric" id="kilometrage" name="kilometrage" placeholder="Ex : 128 500">
+
+    <label class="checkbox-label">
+      <input type="checkbox" name="solidaire">
+      <span><strong>Commande solidaire</strong> : exclue du chiffre d'affaires et suivie dans la
+      section « Action sociale ».</span>
+    </label>
+
+    <p class="muted small">
+      Les autres coordonnées du client (adresse, email, SIRET…) se complètent ensuite sur la page
+      du chantier, avant de générer le devis ou la facture.
+    </p>
 
     <button type="submit" class="btn btn-primary">Créer le chantier</button>
     <a class="btn btn-ghost" href="{{ url_for('index') }}">Annuler</a>

@@ -1,1054 +1,766 @@
 """
-Suivi de chiffre d'affaires - Garage / Auto-entrepreneur
-=========================================================
+Suivi d'activité - Garage (entreprise individuelle au régime réel)
+===================================================================
+
+Application web locale (Flask + SQLite) permettant à un garagiste exerçant en entreprise
+individuelle (EI) au régime réel de :
+- gérer ses chantiers (devis -> facture -> encaissement), avec le kilométrage du véhicule,
+- saisir pièces (prix d'achat + marge) et main d'œuvre, et générer devis et factures PDF,
+- tenir un carnet clients avec suivi par client,
+- saisir ses charges d'exploitation,
+- suivre CA, bénéfice, cotisations sociales estimées et impôt sur le revenu (barème progressif),
+- voir les seuils de TVA (franchise en base) et du régime réel, la TVA étant appliquée
+  automatiquement,
+- isoler les commandes « solidaires » : elles ne comptent pas dans le CA et sont suivies dans
+  la section « Action sociale ».
+
+Lancement :
+    pip install -r requirements.txt
+    python app.py
+Puis ouvrir http://127.0.0.1:5000
 """
 
-import sqlite3
-from datetime import datetime, date
-from pathlib import Path
+import io
 import os
-from io import BytesIO
+import secrets
+from datetime import date
 
 from flask import (
-    Flask, render_template, request, redirect, url_for,
-    flash, g, send_file, abort
+    Flask, Response, flash, redirect, render_template, request, send_file, url_for,
 )
-from fpdf import FPDF
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("DATA_DIR", BASE_DIR)) / "garage.db"
-LOGO_PATH = Path(os.environ.get("DATA_DIR", BASE_DIR)) / "logo.png"
+from db import (
+    CATEGORIES_CHARGES, DEFAULT_SETTINGS, SETTINGS_LABELS, SETTINGS_SCHEMA, STATUT_LABELS,
+    STATUTS, close_db, get_ca_reset_date, get_db, get_entreprise, get_settings, init_db,
+    save_entreprise, save_setting, set_ca_reset_date,
+)
+from documents import build_document_pdf
+from fiscal import (
+    annees_action_sociale, annees_disponibles, compute_action_sociale, compute_chantier_totals,
+    compute_tracker, get_charges, get_tva_status_actuel, invalidate_cache, parse_date,
+)
 
 app = Flask(__name__)
-app.secret_key = "change-moi-en-production"
+# Sert uniquement à signer les messages affichés après une action ; à défaut de SECRET_KEY,
+# une clé aléatoire est générée à chaque démarrage.
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+app.teardown_appcontext(close_db)
 
-# ---------------------------------------------------------------------------
-# Paramètres par défaut
-# ---------------------------------------------------------------------------
-DEFAULT_SETTINGS = {
-    "marge_defaut_pct": 30.0,
-    "tva_rate_pct": 20.0,
-    "cotisation_vente_pct": 12.3,
-    "cotisation_service_pct": 21.2,
-    "seuil_tva_vente_base": 91900.0,
-    "seuil_tva_vente_majore": 101000.0,
-    "seuil_tva_service_base": 36800.0,
-    "seuil_tva_service_majore": 39100.0,
-    "plafond_global": 188700.0,
-    "plafond_service": 77700.0,
-    "mo_taux_1": 45.0,
-    "mo_taux_2": 55.0,
-    "mo_taux_3": 65.0,
-    # Infos entreprise (stockées en texte via settings texte)
-    "entreprise_nom": "Mon Garage",
-    "entreprise_siret": "",
-    "entreprise_siren": "",
-    "entreprise_adresse": "",
-    "entreprise_cp_ville": "",
-    "entreprise_tel": "",
-    "entreprise_email": "",
-    "ca_reset_date": "1970-01-01",
-}
-
-# Les clés texte (entreprise_*) sont stockées comme REAL dans la table settings
-# pour rester compatible. On les gère via une table séparée plus propre.
-SETTINGS_LABELS = {
-    "marge_defaut_pct": ("Marge par défaut sur les pièces", "%"),
-    "tva_rate_pct": ("Taux de TVA appliqué sur les chantiers", "%"),
-    "cotisation_vente_pct": ("Taux de cotisations sociales - vente de pièces", "%"),
-    "cotisation_service_pct": ("Taux de cotisations sociales - main d'œuvre / services", "%"),
-    "seuil_tva_vente_base": ("Seuil franchise TVA (base) - vente de pièces", "€"),
-    "seuil_tva_vente_majore": ("Seuil franchise TVA (majoré) - vente de pièces", "€"),
-    "seuil_tva_service_base": ("Seuil franchise TVA (base) - services / main d'œuvre", "€"),
-    "seuil_tva_service_majore": ("Seuil franchise TVA (majoré) - services / main d'œuvre", "€"),
-    "plafond_global": ("Plafond de CA micro-entreprise (global)", "€"),
-    "plafond_service": ("Plafond de CA micro-entreprise (dont services)", "€"),
-    "mo_taux_1": ("Taux horaire prédéfini n°1", "€/h"),
-    "mo_taux_2": ("Taux horaire prédéfini n°2", "€/h"),
-    "mo_taux_3": ("Taux horaire prédéfini n°3", "€/h"),
-}
-
-STATUTS = ["brouillon", "facture", "encaisse"]
-STATUT_LABELS = {"brouillon": "Brouillon", "facture": "Facturé", "encaisse": "Encaissé"}
+APP_USER = os.environ.get("APP_USER")
+APP_PASSWORD = os.environ.get("APP_PASSWORD")
 
 
 # ---------------------------------------------------------------------------
-# Base de données
+# Protection optionnelle par mot de passe (HTTP Basic) et contrôle de santé
 # ---------------------------------------------------------------------------
-def get_db():
-    if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
-    return g.db
+@app.route("/healthz")
+def healthz():
+    return "ok"
 
 
-@app.teardown_appcontext
-def close_db(exception=None):
-    db = g.pop("db", None)
-    if db is not None:
-        db.close()
-
-
-def init_db():
-    db = sqlite3.connect(DB_PATH)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS clients (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nom TEXT NOT NULL,
-            adresse TEXT,
-            code_postal TEXT,
-            ville TEXT,
-            telephone TEXT,
-            email TEXT,
-            notes TEXT,
-            date_creation TEXT NOT NULL
-        )
-    """)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS chantiers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nom TEXT NOT NULL,
-            client_id INTEGER,
-            client TEXT,
-            date_creation TEXT NOT NULL,
-            date_encaissement TEXT,
-            statut TEXT NOT NULL DEFAULT 'brouillon',
-            FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE SET NULL
-        )
-    """)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS pieces (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chantier_id INTEGER NOT NULL,
-            nom TEXT NOT NULL,
-            prix_achat REAL NOT NULL,
-            marge_pct REAL NOT NULL,
-            prix_facture REAL NOT NULL,
-            FOREIGN KEY (chantier_id) REFERENCES chantiers (id) ON DELETE CASCADE
-        )
-    """)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS main_oeuvre (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chantier_id INTEGER NOT NULL,
-            description TEXT,
-            heures REAL NOT NULL,
-            taux_horaire REAL NOT NULL,
-            montant REAL NOT NULL,
-            FOREIGN KEY (chantier_id) REFERENCES chantiers (id) ON DELETE CASCADE
-        )
-    """)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value REAL NOT NULL
-        )
-    """)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS settings_text (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        )
-    """)
-
-    # Settings numériques
-    for key, value in DEFAULT_SETTINGS.items():
-        if key.startswith("entreprise_") or key == "ca_reset_date":
-            continue
-        db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
-
-    # Settings texte (entreprise)
-    text_defaults = {
-        "entreprise_nom": "Mon Garage",
-        "entreprise_siret": "",
-        "entreprise_siren": "",
-        "entreprise_adresse": "",
-        "entreprise_cp_ville": "",
-        "entreprise_tel": "",
-        "entreprise_email": "",
-    }
-    for key, value in text_defaults.items():
-        db.execute(
-            "INSERT OR IGNORE INTO settings_text (key, value) VALUES (?, ?)",
-            (key, value),
-        )
-
-    db.commit()
-    db.close()
-
-
-def get_settings():
-    db = get_db()
-    rows = db.execute("SELECT key, value FROM settings").fetchall()
-    return {row["key"]: row["value"] for row in rows}
-
-
-def get_settings_text():
-    db = get_db()
-    rows = db.execute("SELECT key, value FROM settings_text").fetchall()
-    return {row["key"]: row["value"] for row in rows}
-
-
-def get_ca_reset_date():
-    db = get_db()
-    row = db.execute("SELECT value FROM settings WHERE key = 'ca_reset_date_ts'").fetchone()
-    if row is None:
-        return date(1970, 1, 1)
-    return date.fromordinal(int(row["value"]))
-
-
-def set_ca_reset_date(d: date):
-    db = get_db()
-    db.execute(
-        "INSERT INTO settings (key, value) VALUES ('ca_reset_date_ts', ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (d.toordinal(),),
-    )
-    db.commit()
+@app.before_request
+def verifier_authentification():
+    """Si APP_USER et APP_PASSWORD sont définis, toute l'application est protégée."""
+    if not (APP_USER and APP_PASSWORD) or request.endpoint == "healthz":
+        return None
+    auth = request.authorization
+    if (auth
+            and secrets.compare_digest((auth.username or "").encode(), APP_USER.encode())
+            and secrets.compare_digest((auth.password or "").encode(), APP_PASSWORD.encode())):
+        return None
+    return Response("Authentification requise.", 401,
+                    {"WWW-Authenticate": 'Basic realm="Suivi Garage"'})
 
 
 # ---------------------------------------------------------------------------
-# Calculs métier
+# Utilitaires
 # ---------------------------------------------------------------------------
-def compute_chantier_totals(chantier_id):
-    db = get_db()
-    settings = get_settings()
-    tva_rate = settings.get("tva_rate_pct", 20.0)
-
-    pieces = db.execute(
-        "SELECT * FROM pieces WHERE chantier_id = ? ORDER BY id", (chantier_id,)
-    ).fetchall()
-    mo = db.execute(
-        "SELECT * FROM main_oeuvre WHERE chantier_id = ? ORDER BY id", (chantier_id,)
-    ).fetchall()
-
-    total_pieces_achat = sum(p["prix_achat"] for p in pieces)
-    total_pieces_facture = sum(p["prix_facture"] for p in pieces)
-    total_mo = sum(m["montant"] for m in mo)
-    total_heures = sum(m["heures"] for m in mo)
-
-    total_ht = total_pieces_facture + total_mo
-    total_ttc = total_ht * (1 + tva_rate / 100.0)
-    marge_brute = total_pieces_facture - total_pieces_achat
-
-    return {
-        "pieces": pieces,
-        "mo": mo,
-        "total_pieces_achat": total_pieces_achat,
-        "total_pieces_facture": total_pieces_facture,
-        "total_mo": total_mo,
-        "total_heures": total_heures,
-        "total_ht": total_ht,
-        "total_ttc": total_ttc,
-        "tva_montant": total_ttc - total_ht,
-        "tva_rate": tva_rate,
-        "marge_brute": marge_brute,
-    }
+def to_float(texte, defaut=0.0):
+    try:
+        return float(str(texte).strip().replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
+        return defaut
 
 
-def compute_ca_tracker(year=None):
-    db = get_db()
-    settings = get_settings()
-    if year is None:
-        year = datetime.now().year
-
-    reset_date = get_ca_reset_date()
-    chantiers = db.execute(
-        "SELECT * FROM chantiers WHERE statut = 'encaisse'"
-    ).fetchall()
-
-    ca_pieces = 0.0
-    ca_service = 0.0
-
-    for c in chantiers:
-        ref_date_str = c["date_encaissement"] or c["date_creation"]
-        try:
-            ref_date = datetime.fromisoformat(ref_date_str).date()
-        except ValueError:
-            continue
-        if ref_date.year != year or ref_date < reset_date:
-            continue
-        totals = compute_chantier_totals(c["id"])
-        ca_pieces += totals["total_pieces_facture"]
-        ca_service += totals["total_mo"]
-
-    ca_total = ca_pieces + ca_service
-    cotis_vente = ca_pieces * settings["cotisation_vente_pct"] / 100.0
-    cotis_service = ca_service * settings["cotisation_service_pct"] / 100.0
-    cotisations_total = cotis_vente + cotis_service
-    part_cotisations_pct = (cotisations_total / ca_total * 100.0) if ca_total > 0 else 0.0
-    net_apres_cotisations = ca_total - cotisations_total
-
-    def pct(value, seuil):
-        return min(100.0, (value / seuil * 100.0)) if seuil else 0.0
-
-    seuils = {
-        "tva_vente_base": {
-            "seuil": settings["seuil_tva_vente_base"],
-            "valeur": ca_pieces,
-            "pct": pct(ca_pieces, settings["seuil_tva_vente_base"]),
-            "depasse": ca_pieces >= settings["seuil_tva_vente_base"],
-        },
-        "tva_vente_majore": {
-            "seuil": settings["seuil_tva_vente_majore"],
-            "valeur": ca_pieces,
-            "pct": pct(ca_pieces, settings["seuil_tva_vente_majore"]),
-            "depasse": ca_pieces >= settings["seuil_tva_vente_majore"],
-        },
-        "tva_service_base": {
-            "seuil": settings["seuil_tva_service_base"],
-            "valeur": ca_service,
-            "pct": pct(ca_service, settings["seuil_tva_service_base"]),
-            "depasse": ca_service >= settings["seuil_tva_service_base"],
-        },
-        "tva_service_majore": {
-            "seuil": settings["seuil_tva_service_majore"],
-            "valeur": ca_service,
-            "pct": pct(ca_service, settings["seuil_tva_service_majore"]),
-            "depasse": ca_service >= settings["seuil_tva_service_majore"],
-        },
-        "plafond_global": {
-            "seuil": settings["plafond_global"],
-            "valeur": ca_total,
-            "pct": pct(ca_total, settings["plafond_global"]),
-            "depasse": ca_total >= settings["plafond_global"],
-        },
-        "plafond_service": {
-            "seuil": settings["plafond_service"],
-            "valeur": ca_service,
-            "pct": pct(ca_service, settings["plafond_service"]),
-            "depasse": ca_service >= settings["plafond_service"],
-        },
-    }
-
-    return {
-        "year": year,
-        "ca_pieces": ca_pieces,
-        "ca_service": ca_service,
-        "ca_total": ca_total,
-        "cotis_vente": cotis_vente,
-        "cotis_service": cotis_service,
-        "cotisations_total": cotisations_total,
-        "part_cotisations_pct": part_cotisations_pct,
-        "net_apres_cotisations": net_apres_cotisations,
-        "seuils": seuils,
-        "reset_date": reset_date,
-    }
+def to_int_or_none(texte):
+    try:
+        valeur = int(float(str(texte).strip().replace(" ", "").replace(",", ".")))
+        return valeur if valeur >= 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
-# ---------------------------------------------------------------------------
-# PDF Facture
-# ---------------------------------------------------------------------------
-class FacturePDF(FPDF):
-    def footer(self):
-        self.set_y(-15)
-        self.set_font("Helvetica", "I", 8)
-        self.cell(0, 10, f"Page {self.page_no()}", align="C")
+@app.template_filter("euros")
+def euros_filter(valeur):
+    try:
+        return f"{valeur:,.2f} €".replace(",", " ").replace(".", ",")
+    except (TypeError, ValueError):
+        return "—"
 
 
-def _safe(text):
-    """Remplace les caractères non supportés par Helvetica."""
-    if text is None:
+@app.template_filter("pct")
+def pct_filter(valeur):
+    try:
+        return f"{valeur:,.1f} %".replace(",", " ").replace(".", ",")
+    except (TypeError, ValueError):
+        return "—"
+
+
+@app.template_filter("euros0")
+def euros0_filter(valeur):
+    try:
+        return f"{valeur:,.0f} €".replace(",", " ")
+    except (TypeError, ValueError):
+        return "—"
+
+
+@app.template_filter("num")
+def num_filter(valeur):
+    """Nombre lisible : virgule décimale, sans zéros inutiles (1,5 ; 3 ; 20)."""
+    try:
+        return f"{round(float(valeur), 2):g}".replace(".", ",")
+    except (TypeError, ValueError):
+        return "—"
+
+
+@app.template_filter("plain")
+def plain_filter(valeur):
+    """Valeur brute pour un champ de saisie (85000 ; 35 ; 11,5 -> 11.5)."""
+    try:
+        return f"{float(valeur):.4f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
         return ""
-    text = str(text)
-    replacements = {
-        "€": "EUR",
-        "’": "'",
-        "‘": "'",
-        "“": '"',
-        "”": '"',
-        "–": "-",
-        "—": "-",
-        "…": "...",
-        "à": "a", "â": "a", "ä": "a",
-        "é": "e", "è": "e", "ê": "e", "ë": "e",
-        "î": "i", "ï": "i",
-        "ô": "o", "ö": "o",
-        "ù": "u", "û": "u", "ü": "u",
-        "ç": "c",
-        "À": "A", "Â": "A", "Ä": "A",
-        "É": "E", "È": "E", "Ê": "E", "Ë": "E",
-        "Î": "I", "Ï": "I",
-        "Ô": "O", "Ö": "O",
-        "Ù": "U", "Û": "U", "Ü": "U",
-        "Ç": "C",
-    }
-    for old, new in replacements.items():
-        text = text.replace(old, new)
-    return text
 
 
-def generer_pdf_facture(chantier, client, totals, entreprise):
-    pdf = FacturePDF()
-    pdf.add_page()
-    pdf.set_auto_page_break(auto=True, margin=15)
+@app.template_filter("km")
+def km_filter(valeur):
+    try:
+        return f"{int(valeur):,} km".replace(",", " ")
+    except (TypeError, ValueError):
+        return "—"
 
-    # Logo
-    if LOGO_PATH.exists():
-        try:
-            pdf.image(str(LOGO_PATH), x=10, y=8, w=35)
-        except Exception:
-            pass
 
-    # Infos entreprise (droite)
-    pdf.set_xy(120, 10)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 6, _safe(entreprise.get("entreprise_nom", "Mon Garage")), ln=True)
+@app.template_filter("datefr")
+def datefr_filter(valeur):
+    d = parse_date(valeur)
+    return d.strftime("%d/%m/%Y") if d else (valeur or "—")
 
-    pdf.set_font("Helvetica", "", 9)
-    for key in ["entreprise_adresse", "entreprise_cp_ville"]:
-        val = entreprise.get(key)
-        if val:
-            pdf.set_x(120)
-            pdf.cell(0, 5, _safe(val), ln=True)
 
-    if entreprise.get("entreprise_siret"):
-        pdf.set_x(120)
-        pdf.cell(0, 5, _safe(f"SIRET : {entreprise['entreprise_siret']}"), ln=True)
-    if entreprise.get("entreprise_siren"):
-        pdf.set_x(120)
-        pdf.cell(0, 5, _safe(f"SIREN : {entreprise['entreprise_siren']}"), ln=True)
-    if entreprise.get("entreprise_tel"):
-        pdf.set_x(120)
-        pdf.cell(0, 5, _safe(f"Tel : {entreprise['entreprise_tel']}"), ln=True)
-    if entreprise.get("entreprise_email"):
-        pdf.set_x(120)
-        pdf.cell(0, 5, _safe(entreprise["entreprise_email"]), ln=True)
+@app.context_processor
+def injecter_globals():
+    return {"statut_labels": STATUT_LABELS, "aujourdhui": date.today()}
 
-    # Titre
-    pdf.set_y(50)
-    pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(0, 10, "FACTURE", align="C", ln=True)
 
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(
-        0, 6,
-        _safe(f"N {chantier['id']:04d}  -  Date : {chantier['date_creation']}"),
-        align="C", ln=True
-    )
-    pdf.ln(5)
-
-    # Client
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 6, "Client", ln=True)
-    pdf.set_font("Helvetica", "", 10)
-
-    if client:
-        pdf.cell(0, 5, _safe(client["nom"]), ln=True)
-        if client["adresse"]:
-            pdf.cell(0, 5, _safe(client["adresse"]), ln=True)
-        if client["code_postal"] or client["ville"]:
-            pdf.cell(0, 5, _safe(f"{client['code_postal'] or ''} {client['ville'] or ''}".strip()), ln=True)
-        if client["telephone"]:
-            pdf.cell(0, 5, _safe(f"Tel : {client['telephone']}"), ln=True)
-        if client["email"]:
-            pdf.cell(0, 5, _safe(client["email"]), ln=True)
-    else:
-        pdf.cell(0, 5, _safe(chantier["client"] or "-"), ln=True)
-
-    pdf.ln(4)
-
-    # Chantier
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 6, _safe(f"Chantier : {chantier['nom']}"), ln=True)
-    pdf.ln(3)
-
-    tva_rate = totals["tva_rate"]
-
-    # Tableau pieces
-    if totals["pieces"]:
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(90, 7, "Pieces", border=1)
-        pdf.cell(30, 7, "Prix HT", border=1, align="R")
-        pdf.cell(30, 7, "TVA", border=1, align="R")
-        pdf.cell(30, 7, "Prix TTC", border=1, align="R", ln=True)
-
-        pdf.set_font("Helvetica", "", 9)
-        for p in totals["pieces"]:
-            ht = p["prix_facture"]
-            ttc = ht * (1 + tva_rate / 100.0)
-            tva = ttc - ht
-            pdf.cell(90, 6, _safe((p["nom"] or "")[:45]), border=1)
-            pdf.cell(30, 6, f"{ht:.2f} EUR", border=1, align="R")
-            pdf.cell(30, 6, f"{tva:.2f} EUR", border=1, align="R")
-            pdf.cell(30, 6, f"{ttc:.2f} EUR", border=1, align="R", ln=True)
-        pdf.ln(3)
-
-    # Tableau main d'oeuvre
-    if totals["mo"]:
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(70, 7, "Main d'oeuvre", border=1)
-        pdf.cell(25, 7, "Heures", border=1, align="R")
-        pdf.cell(25, 7, "Taux", border=1, align="R")
-        pdf.cell(30, 7, "Montant HT", border=1, align="R")
-        pdf.cell(30, 7, "Montant TTC", border=1, align="R", ln=True)
-
-        pdf.set_font("Helvetica", "", 9)
-        for m in totals["mo"]:
-            ht = m["montant"]
-            ttc = ht * (1 + tva_rate / 100.0)
-            pdf.cell(70, 6, _safe((m["description"] or "Main d'oeuvre")[:35]), border=1)
-            pdf.cell(25, 6, f"{m['heures']:.2f}", border=1, align="R")
-            pdf.cell(25, 6, f"{m['taux_horaire']:.2f} EUR", border=1, align="R")
-            pdf.cell(30, 6, f"{ht:.2f} EUR", border=1, align="R")
-            pdf.cell(30, 6, f"{ttc:.2f} EUR", border=1, align="R", ln=True)
-        pdf.ln(3)
-
-    # Totaux
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(120, 7, "Total heures main d'oeuvre", border=0)
-    pdf.cell(60, 7, f"{totals['total_heures']:.2f} h", border=0, align="R", ln=True)
-
-    pdf.cell(120, 7, "Total HT", border=0)
-    pdf.cell(60, 7, f"{totals['total_ht']:.2f} EUR", border=0, align="R", ln=True)
-
-    pdf.cell(120, 7, f"TVA ({totals['tva_rate']} %)", border=0)
-    pdf.cell(60, 7, f"{totals['tva_montant']:.2f} EUR", border=0, align="R", ln=True)
-
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(120, 9, "TOTAL TTC", border=1)
-    pdf.cell(60, 9, f"{totals['total_ttc']:.2f} EUR", border=1, align="R", ln=True)
-
-    pdf.ln(10)
-    pdf.set_font("Helvetica", "I", 8)
-    pdf.multi_cell(
-        0, 4,
-        "Facture etablie en euros. TVA non applicable, art. 293 B du CGI "
-        "(si micro-entreprise en franchise de TVA) - a adapter selon votre situation."
-    )
-
-    buffer = BytesIO()
-    pdf.output(buffer)
-    buffer.seek(0)
-    return buffer
+def charger_chantier(chantier_id):
+    return get_db().execute("SELECT * FROM chantiers WHERE id = ?", (chantier_id,)).fetchone()
 
 
 # ---------------------------------------------------------------------------
-# Routes - Tableau de bord
+# Tableau de bord
 # ---------------------------------------------------------------------------
 @app.route("/")
 def index():
-    db = get_db()
-    chantiers = db.execute("""
-        SELECT c.*, cl.nom AS client_nom
-        FROM chantiers c
-        LEFT JOIN clients cl ON c.client_id = cl.id
-        ORDER BY c.date_creation DESC, c.id DESC
-    """).fetchall()
+    year = request.args.get("annee", type=int) or date.today().year
+    filtre = request.args.get("filtre", "tous")
+    if filtre not in ("tous", "commerciaux", "solidaires"):
+        filtre = "tous"
 
-    chantiers_data = []
-    for c in chantiers:
-        totals = compute_chantier_totals(c["id"])
-        chantiers_data.append({"chantier": c, "totals": totals})
+    sql = "SELECT * FROM chantiers"
+    if filtre == "commerciaux":
+        sql += " WHERE solidaire = 0"
+    elif filtre == "solidaires":
+        sql += " WHERE solidaire = 1"
+    sql += " ORDER BY date_creation DESC, id DESC"
+    chantiers = get_db().execute(sql).fetchall()
+    chantiers_data = [
+        {"chantier": c, "totals": compute_chantier_totals(c["id"], c)} for c in chantiers
+    ]
 
-    tracker = compute_ca_tracker()
     return render_template(
         "index.html",
+        tracker=compute_tracker(year),
         chantiers_data=chantiers_data,
-        tracker=tracker,
-        statut_labels=STATUT_LABELS,
+        filtre=filtre,
+        annees=annees_disponibles(),
     )
 
 
 # ---------------------------------------------------------------------------
-# Routes - Clients
-# ---------------------------------------------------------------------------
-@app.route("/clients")
-def clients_list():
-    db = get_db()
-    clients = db.execute(
-        "SELECT * FROM clients ORDER BY nom COLLATE NOCASE"
-    ).fetchall()
-    return render_template("clients.html", clients=clients)
-
-
-@app.route("/client/nouveau", methods=["GET", "POST"])
-def client_nouveau():
-    if request.method == "POST":
-        nom = request.form.get("nom", "").strip()
-        if not nom:
-            flash("Le nom du client est obligatoire.", "error")
-            return redirect(url_for("client_nouveau"))
-        db = get_db()
-        db.execute(
-            """INSERT INTO clients (nom, adresse, code_postal, ville, telephone, email, notes, date_creation)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                nom,
-                request.form.get("adresse", "").strip(),
-                request.form.get("code_postal", "").strip(),
-                request.form.get("ville", "").strip(),
-                request.form.get("telephone", "").strip(),
-                request.form.get("email", "").strip(),
-                request.form.get("notes", "").strip(),
-                date.today().isoformat(),
-            ),
-        )
-        db.commit()
-        new_id = db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
-        flash("Client créé.", "success")
-        return redirect(url_for("client_detail", client_id=new_id))
-    return render_template("client_form.html", client=None, titre="Nouveau client")
-
-
-@app.route("/client/<int:client_id>")
-def client_detail(client_id):
-    db = get_db()
-    client = db.execute("SELECT * FROM clients WHERE id = ?", (client_id,)).fetchone()
-    if not client:
-        flash("Client introuvable.", "error")
-        return redirect(url_for("clients_list"))
-
-    chantiers = db.execute(
-        "SELECT * FROM chantiers WHERE client_id = ? ORDER BY date_creation DESC",
-        (client_id,),
-    ).fetchall()
-
-    chantiers_data = []
-    for c in chantiers:
-        totals = compute_chantier_totals(c["id"])
-        chantiers_data.append({"chantier": c, "totals": totals})
-
-    return render_template(
-        "client_detail.html",
-        client=client,
-        chantiers_data=chantiers_data,
-        statut_labels=STATUT_LABELS,
-    )
-
-
-@app.route("/client/<int:client_id>/modifier", methods=["GET", "POST"])
-def client_modifier(client_id):
-    db = get_db()
-    client = db.execute("SELECT * FROM clients WHERE id = ?", (client_id,)).fetchone()
-    if not client:
-        flash("Client introuvable.", "error")
-        return redirect(url_for("clients_list"))
-
-    if request.method == "POST":
-        nom = request.form.get("nom", "").strip()
-        if not nom:
-            flash("Le nom du client est obligatoire.", "error")
-            return redirect(url_for("client_modifier", client_id=client_id))
-        db.execute(
-            """UPDATE clients SET nom=?, adresse=?, code_postal=?, ville=?,
-               telephone=?, email=?, notes=? WHERE id=?""",
-            (
-                nom,
-                request.form.get("adresse", "").strip(),
-                request.form.get("code_postal", "").strip(),
-                request.form.get("ville", "").strip(),
-                request.form.get("telephone", "").strip(),
-                request.form.get("email", "").strip(),
-                request.form.get("notes", "").strip(),
-                client_id,
-            ),
-        )
-        db.commit()
-        flash("Client mis à jour.", "success")
-        return redirect(url_for("client_detail", client_id=client_id))
-
-    return render_template("client_form.html", client=client, titre="Modifier le client")
-
-
-@app.route("/client/<int:client_id>/supprimer", methods=["POST"])
-def client_supprimer(client_id):
-    db = get_db()
-    db.execute("UPDATE chantiers SET client_id = NULL WHERE client_id = ?", (client_id,))
-    db.execute("DELETE FROM clients WHERE id = ?", (client_id,))
-    db.commit()
-    flash("Client supprimé.", "success")
-    return redirect(url_for("clients_list"))
-
-
-# ---------------------------------------------------------------------------
-# Routes - Chantiers
+# Chantiers
 # ---------------------------------------------------------------------------
 @app.route("/chantier/nouveau", methods=["GET", "POST"])
 def chantier_nouveau():
-    db = get_db()
-    clients = db.execute("SELECT id, nom FROM clients ORDER BY nom COLLATE NOCASE").fetchall()
-
+    conn = get_db()
     if request.method == "POST":
         nom = request.form.get("nom", "").strip()
         if not nom:
             flash("Le nom du chantier est obligatoire.", "error")
             return redirect(url_for("chantier_nouveau"))
 
-        client_id = request.form.get("client_id")
-        nouveau_client_nom = request.form.get("nouveau_client_nom", "").strip()
+        client_id = None
+        client = {"nom": request.form.get("client", "").strip(), "adresse": "", "code_postal": "",
+                  "ville": "", "email": "", "telephone": "", "siret": ""}
+        client_id_raw = request.form.get("client_id", "").strip()
+        if client_id_raw.isdigit():
+            row = conn.execute("SELECT * FROM clients WHERE id = ?", (int(client_id_raw),)).fetchone()
+            if row:
+                client_id = row["id"]
+                client = {k: (row[k] or "") for k in client}
 
-        # Création à la volée d'un client si un nom est fourni
-        if nouveau_client_nom:
-            db.execute(
-                "INSERT INTO clients (nom, date_creation) VALUES (?, ?)",
-                (nouveau_client_nom, date.today().isoformat()),
-            )
-            db.commit()
-            client_id = db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
-        elif client_id:
-            client_id = int(client_id)
-        else:
-            client_id = None
-
-        # Récupérer le nom du client pour le champ legacy "client"
-        client_nom = None
-        if client_id:
-            row = db.execute("SELECT nom FROM clients WHERE id = ?", (client_id,)).fetchone()
-            client_nom = row["nom"] if row else None
-
-        db.execute(
-            """INSERT INTO chantiers (nom, client_id, client, date_creation, statut)
-               VALUES (?, ?, ?, ?, ?)""",
-            (nom, client_id, client_nom, date.today().isoformat(), "brouillon"),
+        conn.execute(
+            "INSERT INTO chantiers (nom, client, date_creation, statut, client_id, client_nom, "
+            "client_adresse, client_code_postal, client_ville, client_email, client_telephone, "
+            "client_siret, kilometrage, solidaire) "
+            "VALUES (?, ?, ?, 'devis', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (nom, client["nom"], date.today().isoformat(), client_id, client["nom"],
+             client["adresse"], client["code_postal"], client["ville"], client["email"],
+             client["telephone"], client["siret"],
+             to_int_or_none(request.form.get("kilometrage")),
+             1 if request.form.get("solidaire") == "on" else 0),
         )
-        db.commit()
-        new_id = db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+        conn.commit()
+        nouveau_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         flash("Chantier créé.", "success")
-        return redirect(url_for("chantier_detail", chantier_id=new_id))
+        return redirect(url_for("chantier_detail", chantier_id=nouveau_id))
 
+    clients = conn.execute("SELECT * FROM clients ORDER BY nom").fetchall()
     return render_template("chantier_nouveau.html", clients=clients)
 
 
 @app.route("/chantier/<int:chantier_id>")
 def chantier_detail(chantier_id):
-    db = get_db()
-    chantier = db.execute("""
-        SELECT c.*, cl.nom AS client_nom, cl.id AS client_id_joined
-        FROM chantiers c
-        LEFT JOIN clients cl ON c.client_id = cl.id
-        WHERE c.id = ?
-    """, (chantier_id,)).fetchone()
-
+    chantier = charger_chantier(chantier_id)
     if chantier is None:
         flash("Chantier introuvable.", "error")
         return redirect(url_for("index"))
-
-    totals = compute_chantier_totals(chantier_id)
-    settings = get_settings()
-    clients = db.execute("SELECT id, nom FROM clients ORDER BY nom COLLATE NOCASE").fetchall()
-
+    clients = get_db().execute("SELECT * FROM clients ORDER BY nom").fetchall()
     return render_template(
         "chantier.html",
         chantier=chantier,
-        totals=totals,
-        settings=settings,
-        clients=clients,
+        totals=compute_chantier_totals(chantier_id, chantier),
+        settings=get_settings(),
         statuts=STATUTS,
-        statut_labels=STATUT_LABELS,
+        clients=clients,
     )
 
 
-@app.route("/chantier/<int:chantier_id>/assigner_client", methods=["POST"])
-def chantier_assigner_client(chantier_id):
-    db = get_db()
-    client_id = request.form.get("client_id")
-    if client_id:
-        client_id = int(client_id)
-        row = db.execute("SELECT nom FROM clients WHERE id = ?", (client_id,)).fetchone()
-        client_nom = row["nom"] if row else None
-    else:
-        client_id = None
-        client_nom = None
-
-    db.execute(
-        "UPDATE chantiers SET client_id = ?, client = ? WHERE id = ?",
-        (client_id, client_nom, chantier_id),
+@app.route("/chantier/<int:chantier_id>/infos", methods=["POST"])
+def chantier_infos(chantier_id):
+    nom = request.form.get("nom", "").strip()
+    if not nom:
+        flash("Le nom du chantier est obligatoire.", "error")
+        return redirect(url_for("chantier_detail", chantier_id=chantier_id))
+    conn = get_db()
+    conn.execute(
+        "UPDATE chantiers SET nom = ?, kilometrage = ?, solidaire = ? WHERE id = ?",
+        (nom, to_int_or_none(request.form.get("kilometrage")),
+         1 if request.form.get("solidaire") == "on" else 0, chantier_id),
     )
-    db.commit()
-    flash("Client assigné.", "success")
+    conn.commit()
+    flash("Informations du chantier enregistrées.", "success")
     return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
 @app.route("/chantier/<int:chantier_id>/statut", methods=["POST"])
 def chantier_statut(chantier_id):
     statut = request.form.get("statut")
-    db = get_db()
     if statut not in STATUTS:
         flash("Statut invalide.", "error")
-    else:
-        date_encaissement = None
-        if statut == "encaisse":
-            date_encaissement = date.today().isoformat()
-        db.execute(
-            "UPDATE chantiers SET statut = ?, date_encaissement = COALESCE(?, date_encaissement) WHERE id = ?",
-            (statut, date_encaissement, chantier_id),
-        )
-        db.commit()
-        flash("Statut mis à jour.", "success")
+        return redirect(url_for("chantier_detail", chantier_id=chantier_id))
+
+    conn = get_db()
+    chantier = charger_chantier(chantier_id)
+    if chantier is None:
+        return redirect(url_for("index"))
+
+    date_enc = chantier["date_encaissement"]
+    date_fac = chantier["date_facture"]
+    if statut == "encaisse":
+        saisie = parse_date(request.form.get("date_encaissement"))
+        date_enc = (saisie or parse_date(date_enc) or date.today()).isoformat()
+    if statut in ("facture", "encaisse") and not date_fac:
+        date_fac = date.today().isoformat()
+
+    conn.execute(
+        "UPDATE chantiers SET statut = ?, date_encaissement = ?, date_facture = ? WHERE id = ?",
+        (statut, date_enc, date_fac, chantier_id),
+    )
+    conn.commit()
+    flash("Statut mis à jour.", "success")
     return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
 @app.route("/chantier/<int:chantier_id>/supprimer", methods=["POST"])
 def chantier_supprimer(chantier_id):
-    db = get_db()
-    db.execute("DELETE FROM pieces WHERE chantier_id = ?", (chantier_id,))
-    db.execute("DELETE FROM main_oeuvre WHERE chantier_id = ?", (chantier_id,))
-    db.execute("DELETE FROM chantiers WHERE id = ?", (chantier_id,))
-    db.commit()
+    conn = get_db()
+    conn.execute("DELETE FROM pieces WHERE chantier_id = ?", (chantier_id,))
+    conn.execute("DELETE FROM main_oeuvre WHERE chantier_id = ?", (chantier_id,))
+    conn.execute("DELETE FROM chantiers WHERE id = ?", (chantier_id,))
+    conn.commit()
     flash("Chantier supprimé.", "success")
     return redirect(url_for("index"))
 
 
-@app.route("/chantier/<int:chantier_id>/pdf")
-def chantier_pdf(chantier_id):
-    db = get_db()
-    chantier = db.execute("SELECT * FROM chantiers WHERE id = ?", (chantier_id,)).fetchone()
-    if not chantier:
-        abort(404)
+@app.route("/chantier/<int:chantier_id>/client", methods=["POST"])
+def chantier_client(chantier_id):
+    f = request.form
+    nom = f.get("client_nom", "").strip()
+    if not nom:
+        flash("Le nom du client est obligatoire.", "error")
+        return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
-    client = None
-    if chantier["client_id"]:
-        client = db.execute("SELECT * FROM clients WHERE id = ?", (chantier["client_id"],)).fetchone()
+    valeurs = {k: f.get(f"client_{k}", "").strip()
+               for k in ("adresse", "code_postal", "ville", "email", "telephone", "siret")}
+    client_id = int(f["client_id"]) if f.get("client_id", "").isdigit() else None
+    conn = get_db()
 
-    totals = compute_chantier_totals(chantier_id)
-    entreprise = get_settings_text()
+    if f.get("enregistrer_carnet") == "on":
+        if client_id:
+            conn.execute(
+                "UPDATE clients SET nom=?, adresse=?, code_postal=?, ville=?, email=?, "
+                "telephone=?, siret=? WHERE id=?",
+                (nom, valeurs["adresse"], valeurs["code_postal"], valeurs["ville"],
+                 valeurs["email"], valeurs["telephone"], valeurs["siret"], client_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO clients (nom, adresse, code_postal, ville, email, telephone, siret) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (nom, valeurs["adresse"], valeurs["code_postal"], valeurs["ville"],
+                 valeurs["email"], valeurs["telephone"], valeurs["siret"]),
+            )
+            client_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
 
-    buffer = generer_pdf_facture(chantier, client, totals, entreprise)
-    filename = f"facture_{chantier_id:04d}_{chantier['nom'][:30].replace(' ', '_')}.pdf"
-    return send_file(buffer, as_attachment=True, download_name=filename, mimetype="application/pdf")
+    conn.execute(
+        "UPDATE chantiers SET client=?, client_id=?, client_nom=?, client_adresse=?, "
+        "client_code_postal=?, client_ville=?, client_email=?, client_telephone=?, "
+        "client_siret=? WHERE id=?",
+        (nom, client_id, nom, valeurs["adresse"], valeurs["code_postal"], valeurs["ville"],
+         valeurs["email"], valeurs["telephone"], valeurs["siret"], chantier_id),
+    )
+    conn.commit()
+    flash("Informations client enregistrées.", "success")
+    return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
 # ---------------------------------------------------------------------------
-# Routes - Pièces
+# Pièces et main d'œuvre
 # ---------------------------------------------------------------------------
 @app.route("/chantier/<int:chantier_id>/piece/ajouter", methods=["POST"])
 def piece_ajouter(chantier_id):
-    settings = get_settings()
     nom = request.form.get("nom", "").strip()
-    try:
-        prix_achat = float(request.form.get("prix_achat", "0").replace(",", "."))
-    except ValueError:
-        prix_achat = 0.0
-
-    marge_raw = request.form.get("marge_pct", "").strip()
-    if marge_raw == "":
-        marge_pct = settings["marge_defaut_pct"]
-    else:
-        try:
-            marge_pct = float(marge_raw.replace(",", "."))
-        except ValueError:
-            marge_pct = settings["marge_defaut_pct"]
-
-    prix_facture_raw = request.form.get("prix_facture", "").strip()
-    if prix_facture_raw:
-        try:
-            prix_facture = float(prix_facture_raw.replace(",", "."))
-        except ValueError:
-            prix_facture = prix_achat * (1 + marge_pct / 100.0)
-    else:
-        prix_facture = prix_achat * (1 + marge_pct / 100.0)
-
     if not nom:
         flash("Le nom de la pièce est obligatoire.", "error")
         return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
-    db = get_db()
-    db.execute(
+    marge_defaut = get_settings()["marge_defaut_pct"]
+    prix_achat = to_float(request.form.get("prix_achat"))
+    marge_brute = request.form.get("marge_pct", "").strip()
+    marge = to_float(marge_brute, marge_defaut) if marge_brute else marge_defaut
+    facture_brut = request.form.get("prix_facture", "").strip()
+    if facture_brut:
+        prix_facture = to_float(facture_brut, prix_achat * (1 + marge / 100.0))
+    else:
+        prix_facture = prix_achat * (1 + marge / 100.0)
+
+    conn = get_db()
+    conn.execute(
         "INSERT INTO pieces (chantier_id, nom, prix_achat, marge_pct, prix_facture) "
         "VALUES (?, ?, ?, ?, ?)",
-        (chantier_id, nom, prix_achat, marge_pct, prix_facture),
+        (chantier_id, nom, prix_achat, marge, round(prix_facture, 2)),
     )
-    db.commit()
+    conn.commit()
     flash("Pièce ajoutée.", "success")
     return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
 @app.route("/piece/<int:piece_id>/supprimer", methods=["POST"])
 def piece_supprimer(piece_id):
-    db = get_db()
-    row = db.execute("SELECT chantier_id FROM pieces WHERE id = ?", (piece_id,)).fetchone()
-    db.execute("DELETE FROM pieces WHERE id = ?", (piece_id,))
-    db.commit()
+    conn = get_db()
+    row = conn.execute("SELECT chantier_id FROM pieces WHERE id = ?", (piece_id,)).fetchone()
+    conn.execute("DELETE FROM pieces WHERE id = ?", (piece_id,))
+    conn.commit()
     if row:
         return redirect(url_for("chantier_detail", chantier_id=row["chantier_id"]))
     return redirect(url_for("index"))
 
 
-# ---------------------------------------------------------------------------
-# Routes - Main d'œuvre
-# ---------------------------------------------------------------------------
 @app.route("/chantier/<int:chantier_id>/mo/ajouter", methods=["POST"])
 def mo_ajouter(chantier_id):
-    settings = get_settings()
-    description = request.form.get("description", "").strip()
+    heures = to_float(request.form.get("heures"))
+    taux = to_float(request.form.get("taux_horaire"))
+    montant_brut = request.form.get("montant", "").strip()
+    montant = to_float(montant_brut, heures * taux) if montant_brut else heures * taux
 
-    try:
-        heures = float(request.form.get("heures", "0").replace(",", "."))
-    except ValueError:
-        heures = 0.0
-
-    mode = request.form.get("mode", "manuel")
-    if mode.startswith("taux"):
-        key = f"mo_{mode}".replace("taux", "taux_")
-        taux_horaire = settings.get(key, 0.0)
-    else:
-        try:
-            taux_horaire = float(request.form.get("taux_horaire", "0").replace(",", "."))
-        except ValueError:
-            taux_horaire = 0.0
-
-    montant_raw = request.form.get("montant", "").strip()
-    if montant_raw:
-        try:
-            montant = float(montant_raw.replace(",", "."))
-        except ValueError:
-            montant = heures * taux_horaire
-    else:
-        montant = heures * taux_horaire
-
-    db = get_db()
-    db.execute(
+    conn = get_db()
+    conn.execute(
         "INSERT INTO main_oeuvre (chantier_id, description, heures, taux_horaire, montant) "
         "VALUES (?, ?, ?, ?, ?)",
-        (chantier_id, description, heures, taux_horaire, montant),
+        (chantier_id, request.form.get("description", "").strip(), heures, taux, round(montant, 2)),
     )
-    db.commit()
+    conn.commit()
     flash("Main d'œuvre ajoutée.", "success")
     return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
 @app.route("/mo/<int:mo_id>/supprimer", methods=["POST"])
 def mo_supprimer(mo_id):
-    db = get_db()
-    row = db.execute("SELECT chantier_id FROM main_oeuvre WHERE id = ?", (mo_id,)).fetchone()
-    db.execute("DELETE FROM main_oeuvre WHERE id = ?", (mo_id,))
-    db.commit()
+    conn = get_db()
+    row = conn.execute("SELECT chantier_id FROM main_oeuvre WHERE id = ?", (mo_id,)).fetchone()
+    conn.execute("DELETE FROM main_oeuvre WHERE id = ?", (mo_id,))
+    conn.commit()
     if row:
         return redirect(url_for("chantier_detail", chantier_id=row["chantier_id"]))
     return redirect(url_for("index"))
 
 
 # ---------------------------------------------------------------------------
-# Routes - Administration
+# Devis et factures (PDF)
 # ---------------------------------------------------------------------------
-@app.route("/admin", methods=["GET"])
+DOCUMENTS = {
+    "facture": {"col_numero": "numero_facture", "col_date": "date_facture",
+                "col_prefixe": "prefixe_facture", "col_compteur": "compteur_facture",
+                "defaut_prefixe": "FAC-"},
+    "devis": {"col_numero": "numero_devis", "col_date": "date_devis",
+              "col_prefixe": "prefixe_devis", "col_compteur": "compteur_devis",
+              "defaut_prefixe": "DEV-"},
+}
+
+
+def attribuer_numero(chantier_id, kind):
+    """Attribue (une seule fois) un numéro séquentiel et continu au document du chantier.
+    L'incrément du compteur et l'enregistrement du numéro se font dans une même transaction,
+    pour ne jamais créer de « trou » dans la numérotation."""
+    cfg = DOCUMENTS[kind]
+    conn = get_db()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        chantier = conn.execute("SELECT * FROM chantiers WHERE id = ?", (chantier_id,)).fetchone()
+        if chantier[cfg["col_numero"]]:
+            conn.rollback()
+            return chantier[cfg["col_numero"]], chantier[cfg["col_date"]]
+
+        ent = conn.execute(
+            f"SELECT {cfg['col_prefixe']} AS p, {cfg['col_compteur']} AS c FROM entreprise WHERE id = 1"
+        ).fetchone()
+        compteur = ent["c"] or 1
+        numero = f"{ent['p'] or cfg['defaut_prefixe']}{compteur:04d}"
+        aujourdhui = date.today().isoformat()
+
+        conn.execute(f"UPDATE entreprise SET {cfg['col_compteur']} = ? WHERE id = 1", (compteur + 1,))
+        conn.execute(
+            f"UPDATE chantiers SET {cfg['col_numero']} = ?, {cfg['col_date']} = ? WHERE id = ?",
+            (numero, aujourdhui, chantier_id),
+        )
+        if kind == "facture":
+            conn.execute(
+                "UPDATE chantiers SET statut = CASE WHEN statut = 'devis' THEN 'facture' ELSE statut END "
+                "WHERE id = ?", (chantier_id,),
+            )
+        conn.commit()
+        return numero, aujourdhui
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def generer_document(chantier_id, kind):
+    chantier = charger_chantier(chantier_id)
+    if chantier is None:
+        flash("Chantier introuvable.", "error")
+        return redirect(url_for("index"))
+    if not (chantier["client_nom"] or "").strip():
+        flash("Renseignez d'abord les informations du client avant de générer le document.", "error")
+        return redirect(url_for("chantier_detail", chantier_id=chantier_id))
+
+    numero, date_doc = attribuer_numero(chantier_id, kind)
+    invalidate_cache()
+    chantier = charger_chantier(chantier_id)
+    totals = compute_chantier_totals(chantier_id, chantier)
+    pdf = build_document_pdf(
+        kind, chantier, totals, get_entreprise(), numero, date_doc,
+        validite_jours=get_settings()["devis_validite_jours"],
+    )
+    return send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=True,
+                     download_name=f"{numero}.pdf")
+
+
+@app.route("/chantier/<int:chantier_id>/facture")
+def chantier_facture(chantier_id):
+    return generer_document(chantier_id, "facture")
+
+
+@app.route("/chantier/<int:chantier_id>/devis")
+def chantier_devis(chantier_id):
+    return generer_document(chantier_id, "devis")
+
+
+# ---------------------------------------------------------------------------
+# Clients et suivi client
+# ---------------------------------------------------------------------------
+@app.route("/clients")
+def clients_liste():
+    clients = get_db().execute("""
+        SELECT cl.*,
+          (SELECT COUNT(*) FROM chantiers c WHERE c.client_id = cl.id) AS nb_chantiers,
+          (SELECT COUNT(*) FROM chantiers c WHERE c.client_id = cl.id AND c.solidaire = 1) AS nb_solidaires
+        FROM clients cl ORDER BY cl.nom COLLATE NOCASE
+    """).fetchall()
+    return render_template("clients.html", clients=clients)
+
+
+CHAMPS_CLIENT = ("adresse", "code_postal", "ville", "email", "telephone", "siret", "notes")
+
+
+@app.route("/clients/ajouter", methods=["POST"])
+def clients_ajouter():
+    nom = request.form.get("nom", "").strip()
+    if not nom:
+        flash("Le nom du client est obligatoire.", "error")
+        return redirect(url_for("clients_liste"))
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO clients (nom, adresse, code_postal, ville, email, telephone, siret, notes) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (nom, *[request.form.get(c, "").strip() for c in CHAMPS_CLIENT]),
+    )
+    conn.commit()
+    flash("Client ajouté au carnet d'adresses.", "success")
+    return redirect(url_for("clients_liste"))
+
+
+@app.route("/clients/<int:client_id>/modifier", methods=["POST"])
+def clients_modifier(client_id):
+    nom = request.form.get("nom", "").strip()
+    if not nom:
+        flash("Le nom du client est obligatoire.", "error")
+        return redirect(url_for("clients_liste"))
+    conn = get_db()
+    conn.execute(
+        "UPDATE clients SET nom=?, adresse=?, code_postal=?, ville=?, email=?, telephone=?, "
+        "siret=?, notes=? WHERE id=?",
+        (nom, *[request.form.get(c, "").strip() for c in CHAMPS_CLIENT], client_id),
+    )
+    conn.commit()
+    flash("Client mis à jour.", "success")
+    return redirect(url_for("clients_liste"))
+
+
+@app.route("/clients/<int:client_id>/supprimer", methods=["POST"])
+def clients_supprimer(client_id):
+    conn = get_db()
+    conn.execute("DELETE FROM clients WHERE id = ?", (client_id,))
+    conn.execute("UPDATE chantiers SET client_id = NULL WHERE client_id = ?", (client_id,))
+    conn.commit()
+    flash("Client supprimé du carnet d'adresses (les chantiers conservent les informations "
+          "client déjà saisies).", "success")
+    return redirect(url_for("clients_liste"))
+
+
+@app.route("/clients/<int:client_id>")
+def client_suivi(client_id):
+    conn = get_db()
+    client = conn.execute("SELECT * FROM clients WHERE id = ?", (client_id,)).fetchone()
+    if client is None:
+        flash("Client introuvable.", "error")
+        return redirect(url_for("clients_liste"))
+
+    # Les chantiers solidaires apparaissent toujours ici, comme les autres
+    chantiers = conn.execute(
+        "SELECT * FROM chantiers WHERE client_id = ? "
+        "OR (client_id IS NULL AND LOWER(client_nom) = LOWER(?)) "
+        "ORDER BY date_creation DESC, id DESC",
+        (client_id, client["nom"]),
+    ).fetchall()
+
+    lignes = []
+    synthese = {
+        "nb": len(chantiers), "nb_solidaires": 0,
+        "encaisse_ht": 0.0, "en_cours_ht": 0.0, "devis_ht": 0.0, "solidaire_ht": 0.0,
+        "dernier_km": None,
+    }
+    for c in chantiers:
+        totals = compute_chantier_totals(c["id"], c)
+        lignes.append({"chantier": c, "totals": totals})
+        if c["kilometrage"] is not None and synthese["dernier_km"] is None:
+            synthese["dernier_km"] = c["kilometrage"]  # le plus récent (liste triée)
+        if c["solidaire"]:
+            synthese["nb_solidaires"] += 1
+            synthese["solidaire_ht"] += totals["total_ht"]
+        elif c["statut"] == "encaisse":
+            synthese["encaisse_ht"] += totals["total_ht"]
+        elif c["statut"] == "facture":
+            synthese["en_cours_ht"] += totals["total_ht"]
+        else:
+            synthese["devis_ht"] += totals["total_ht"]
+
+    return render_template("client_suivi.html", client=client, lignes=lignes, synthese=synthese)
+
+
+# ---------------------------------------------------------------------------
+# Charges d'exploitation
+# ---------------------------------------------------------------------------
+@app.route("/charges")
+def charges_liste():
+    year = request.args.get("annee", type=int) or date.today().year
+    charges = get_charges(year)
+    par_categorie = {}
+    for c in charges:
+        cat = c["categorie"] or "Autres charges"
+        par_categorie[cat] = par_categorie.get(cat, 0.0) + c["deductible"]
+    return render_template(
+        "charges.html",
+        year=year,
+        annees=annees_disponibles(),
+        charges=charges,
+        total=sum(c["deductible"] for c in charges),
+        par_categorie=sorted(par_categorie.items(), key=lambda kv: -kv[1]),
+        categories=CATEGORIES_CHARGES,
+        reset_date=get_ca_reset_date(),
+    )
+
+
+@app.route("/charges/ajouter", methods=["POST"])
+def charges_ajouter():
+    libelle = request.form.get("libelle", "").strip()
+    d = parse_date(request.form.get("date_charge")) or date.today()
+    if not libelle:
+        flash("Le libellé de la charge est obligatoire.", "error")
+        return redirect(url_for("charges_liste", annee=d.year))
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO charges (date_charge, libelle, categorie, montant_ht, montant_tva) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (d.isoformat(), libelle, request.form.get("categorie", "Autres charges"),
+         to_float(request.form.get("montant_ht")), to_float(request.form.get("montant_tva"))),
+    )
+    conn.commit()
+    flash("Charge enregistrée.", "success")
+    return redirect(url_for("charges_liste", annee=d.year))
+
+
+@app.route("/charges/<int:charge_id>/supprimer", methods=["POST"])
+def charges_supprimer(charge_id):
+    conn = get_db()
+    row = conn.execute("SELECT date_charge FROM charges WHERE id = ?", (charge_id,)).fetchone()
+    conn.execute("DELETE FROM charges WHERE id = ?", (charge_id,))
+    conn.commit()
+    d = parse_date(row["date_charge"]) if row else None
+    flash("Charge supprimée.", "success")
+    return redirect(url_for("charges_liste", annee=d.year if d else date.today().year))
+
+
+# ---------------------------------------------------------------------------
+# Action sociale
+# ---------------------------------------------------------------------------
+@app.route("/action-sociale")
+def action_sociale():
+    brut = request.args.get("annee", "")
+    year = None if brut == "toutes" else (int(brut) if brut.isdigit() else date.today().year)
+    return render_template(
+        "action_sociale.html",
+        synthese=compute_action_sociale(year),
+        year=year,
+        annees=annees_action_sociale(),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Administration
+# ---------------------------------------------------------------------------
+@app.route("/admin")
 def admin():
-    settings = get_settings()
-    settings_text = get_settings_text()
-    reset_date = get_ca_reset_date()
     return render_template(
         "admin.html",
-        settings=settings,
-        settings_text=settings_text,
-        labels=SETTINGS_LABELS,
-        reset_date=reset_date,
-        logo_exists=LOGO_PATH.exists(),
+        settings=get_settings(),
+        schema=SETTINGS_SCHEMA,
+        entreprise=get_entreprise(),
+        reset_date=get_ca_reset_date(),
+        tva_status=get_tva_status_actuel(),
     )
 
 
 @app.route("/admin/parametres", methods=["POST"])
 def admin_parametres():
-    db = get_db()
     for key in SETTINGS_LABELS:
-        raw = request.form.get(key)
-        if raw is None:
+        brut = request.form.get(key)
+        if brut is None:
             continue
         try:
-            value = float(raw.replace(",", "."))
+            save_setting(key, float(brut.strip().replace(" ", "").replace(",", ".")))
         except ValueError:
             continue
-        db.execute(
-            "INSERT INTO settings (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
-    db.commit()
-    flash("Paramètres numériques mis à jour.", "success")
+    save_setting("tva_option", 1.0 if request.form.get("tva_option") == "on" else 0.0)
+    save_setting("ca_base_facturation", 1.0 if request.form.get("ca_base") == "facturation" else 0.0)
+    get_db().commit()
+    flash("Paramètres mis à jour.", "success")
     return redirect(url_for("admin"))
 
 
 @app.route("/admin/entreprise", methods=["POST"])
 def admin_entreprise():
-    db = get_db()
-    text_keys = [
-        "entreprise_nom", "entreprise_siret", "entreprise_siren",
-        "entreprise_adresse", "entreprise_cp_ville",
-        "entreprise_tel", "entreprise_email",
-    ]
-    for key in text_keys:
-        value = request.form.get(key, "").strip()
-        db.execute(
-            "INSERT INTO settings_text (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
-    db.commit()
-
-    # Upload logo
-    if "logo" in request.files:
-        f = request.files["logo"]
-        if f and f.filename:
-            f.save(LOGO_PATH)
-
-    flash("Informations entreprise mises à jour.", "success")
-    return redirect(url_for("admin"))
-
-
-@app.route("/admin/purger", methods=["POST"])
-def admin_purger():
-    confirmation = request.form.get("confirmation", "")
-    if confirmation != "PURGER":
-        flash("Purge annulée : confirmation incorrecte.", "error")
-        return redirect(url_for("admin"))
-    db = get_db()
-    db.execute("DELETE FROM pieces")
-    db.execute("DELETE FROM main_oeuvre")
-    db.execute("DELETE FROM chantiers")
-    db.commit()
-    flash("Tous les chantiers ont été supprimés.", "success")
-    return redirect(url_for("admin"))
-
-
-@app.route("/admin/reset_ca", methods=["POST"])
-def admin_reset_ca():
-    confirmation = request.form.get("confirmation", "")
-    if confirmation != "RESET":
-        flash("Remise à zéro annulée : confirmation incorrecte.", "error")
-        return redirect(url_for("admin"))
-    set_ca_reset_date(date.today())
-    flash("Compteur de CA remis à zéro.", "success")
+    champs = ("nom", "mention_statut", "nom_commercial", "adresse", "code_postal", "ville",
+              "telephone", "email", "siret", "tva_intracom", "mention_rcs_rm", "iban", "bic",
+              "conditions_paiement", "mentions_complementaires")
+    data = {c: request.form.get(c, "").strip() for c in champs}
+    data["prefixe_facture"] = request.form.get("prefixe_facture", "").strip() or "FAC-"
+    data["prefixe_devis"] = request.form.get("prefixe_devis", "").strip() or "DEV-"
+    save_entreprise(data)
+    flash("Informations d'entreprise mises à jour.", "success")
     return redirect(url_for("admin"))
 
 
 @app.route("/admin/reset_defaults", methods=["POST"])
 def admin_reset_defaults():
-    db = get_db()
-    for key, value in DEFAULT_SETTINGS.items():
-        if key.startswith("entreprise_") or key == "ca_reset_date":
-            continue
-        db.execute(
-            "INSERT INTO settings (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
-    db.commit()
-    flash("Paramètres numériques réinitialisés.", "success")
+    for key, valeur in DEFAULT_SETTINGS.items():
+        save_setting(key, valeur)
+    get_db().commit()
+    flash("Paramètres réinitialisés aux valeurs par défaut 2026.", "success")
     return redirect(url_for("admin"))
 
 
-# ---------------------------------------------------------------------------
-# Filtres Jinja
-# ---------------------------------------------------------------------------
-@app.template_filter("euros")
-def euros_filter(value):
-    try:
-        return f"{value:,.2f} €".replace(",", " ").replace(".", ",")
-    except (TypeError, ValueError):
-        return value
+@app.route("/admin/reset_ca", methods=["POST"])
+def admin_reset_ca():
+    if request.form.get("confirmation") != "RESET":
+        flash("Remise à zéro annulée : confirmation incorrecte.", "error")
+        return redirect(url_for("admin"))
+    set_ca_reset_date(date.today())
+    flash("Le compteur de chiffre d'affaires (et de charges) repart de la date du jour. "
+          "L'historique est conservé.", "success")
+    return redirect(url_for("admin"))
 
 
-@app.template_filter("pct")
-def pct_filter(value):
-    try:
-        return f"{value:,.1f} %".replace(".", ",")
-    except (TypeError, ValueError):
-        return value
+@app.route("/admin/purger", methods=["POST"])
+def admin_purger():
+    if request.form.get("confirmation") != "PURGER":
+        flash("Purge annulée : confirmation incorrecte.", "error")
+        return redirect(url_for("admin"))
+    conn = get_db()
+    conn.execute("DELETE FROM pieces")
+    conn.execute("DELETE FROM main_oeuvre")
+    conn.execute("DELETE FROM chantiers")
+    conn.commit()
+    flash("Tous les chantiers ont été supprimés (les compteurs de numérotation sont conservés).",
+          "success")
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/purger_charges", methods=["POST"])
+def admin_purger_charges():
+    if request.form.get("confirmation") != "PURGER":
+        flash("Purge annulée : confirmation incorrecte.", "error")
+        return redirect(url_for("admin"))
+    conn = get_db()
+    conn.execute("DELETE FROM charges")
+    conn.commit()
+    flash("Toutes les charges ont été supprimées.", "success")
+    return redirect(url_for("admin"))
 
 
 if __name__ == "__main__":
     init_db()
-    app.run(debug=True, host="127.0.0.1", port=5001)
-
-init_db()
+    app.run(
+        debug=os.environ.get("FLASK_DEBUG") == "1",
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "5000")),
+    )

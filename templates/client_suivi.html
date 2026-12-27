@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Suivi client — {{ client.nom }}{% endblock %}
+{% block content %}
+
+<div class="chantier-header">
+  <div>
+    <h1>{{ client.nom }}</h1>
+    <p class="muted">
+      {% if client.adresse %}{{ client.adresse }}, {% endif %}{{ client.code_postal or '' }} {{ client.ville or '' }}
+      {% if client.telephone %} · {{ client.telephone }}{% endif %}
+      {% if client.email %} · {{ client.email }}{% endif %}
+    </p>
+  </div>
+  <a class="btn btn-ghost" href="{{ url_for('clients_liste') }}">← Retour aux clients</a>
+</div>
+
+<section class="totals-card">
+  <div class="stat">
+    <div class="stat-label">Chantiers</div>
+    <div class="stat-value">{{ synthese.nb }}</div>
+    <div class="stat-sub">dont {{ synthese.nb_solidaires }} solidaire{{ 's' if synthese.nb_solidaires > 1 else '' }}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Encaissé (HT)</div>
+    <div class="stat-value stat-good">{{ synthese.encaisse_ht | euros }}</div>
+    <div class="stat-sub">chantiers commerciaux</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Facturé, à encaisser (HT)</div>
+    <div class="stat-value">{{ synthese.en_cours_ht | euros }}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Devis en attente (HT)</div>
+    <div class="stat-value">{{ synthese.devis_ht | euros }}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Valeur solidaire (HT)</div>
+    <div class="stat-value">{{ synthese.solidaire_ht | euros }}</div>
+    <div class="stat-sub">hors chiffre d'affaires</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Dernier kilométrage relevé</div>
+    <div class="stat-value">{{ synthese.dernier_km | km if synthese.dernier_km is not none else '—' }}</div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Historique des chantiers</h2>
+  {% if lignes|length == 0 %}
+    <p class="empty">Aucun chantier pour ce client.</p>
+  {% else %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>Date</th><th>Chantier</th><th>Km</th><th>Type</th><th>Statut</th><th>Document</th><th class="num">Total HT</th><th class="num">Total TTC</th></tr>
+    </thead>
+    <tbody>
+    {% for l in lignes %}
+      {% set c = l.chantier %}
+      <tr>
+        <td>{{ c.date_creation | datefr }}</td>
+        <td><a href="{{ url_for('chantier_detail', chantier_id=c.id) }}">{{ c.nom }}</a></td>
+        <td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>
+        <td>{% if c.solidaire %}<span class="pill pill-solidaire">Solidaire</span>{% else %}Commercial{% endif %}</td>
+        <td><span class="statut statut-{{ c.statut }}">{{ statut_labels[c.statut] }}</span></td>
+        <td>{{ c.numero_facture or c.numero_devis or '—' }}</td>
+        <td class="num">{{ l.totals.total_ht | euros }}</td>
+        <td class="num">{{ l.totals.total_ttc | euros }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+{% endblock %}

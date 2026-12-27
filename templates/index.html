@@ -1,90 +1,157 @@
 {% extends "base.html" %}
 {% block title %}Tableau de bord — Suivi Garage{% endblock %}
 {% block content %}
+{% set fin = tracker.fin %}
+{% set ir = fin.ir %}
 
 <section class="tracker-card">
   <div class="tracker-header">
-    <h1>Suivi du chiffre d'affaires {{ tracker.year }}</h1>
-    <span class="badge">CA encaissé depuis le {{ tracker.reset_date.strftime('%d/%m/%Y') }}</span>
+    <h1>Activité {{ tracker.year }}</h1>
+    <div class="tracker-tools">
+      <form method="get" action="{{ url_for('index') }}" class="year-form">
+        <input type="hidden" name="filtre" value="{{ filtre }}">
+        <label for="annee">Année</label>
+        <select id="annee" name="annee" onchange="this.form.submit()">
+          {% for a in annees %}<option value="{{ a }}" {{ 'selected' if a == tracker.year else '' }}>{{ a }}</option>{% endfor %}
+        </select>
+      </form>
+      <span class="badge">
+        CA reconnu à {{ 'la facturation' if tracker.base_facturation else "l'encaissement" }}
+        · depuis le {{ tracker.reset_date.strftime('%d/%m/%Y') }}
+      </span>
+    </div>
   </div>
+  <p class="muted small">Entreprise individuelle au régime réel · les chantiers solidaires sont exclus de ces chiffres (voir « Action sociale »).</p>
 
   <div class="tracker-grid">
     <div class="stat">
-      <div class="stat-label">CA total encaissé</div>
-      <div class="stat-value">{{ tracker.ca_total | euros }}</div>
-      <div class="stat-sub">Pièces : {{ tracker.ca_pieces | euros }} · Main d'œuvre : {{ tracker.ca_service | euros }}</div>
+      <div class="stat-label">Chiffre d'affaires HT</div>
+      <div class="stat-value">{{ fin.ca_total | euros }}</div>
+      <div class="stat-sub">Pièces : {{ fin.ca_pieces | euros }} · Main d'œuvre : {{ fin.ca_service | euros }}</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Achats de pièces + charges</div>
+      <div class="stat-value">{{ (fin.achats + fin.charges) | euros }}</div>
+      <div class="stat-sub">Achats : {{ fin.achats | euros }} · <a href="{{ url_for('charges_liste', annee=tracker.year) }}">Charges</a> : {{ fin.charges | euros }}</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Bénéfice avant cotisations</div>
+      <div class="stat-value {{ 'stat-good' if fin.benefice >= 0 else 'stat-warn' }}">{{ fin.benefice | euros }}</div>
+      <div class="stat-sub">Marge brute : {{ fin.marge_brute | euros }}</div>
     </div>
     <div class="stat">
       <div class="stat-label">Cotisations sociales estimées</div>
-      <div class="stat-value stat-warn">{{ tracker.cotisations_total | euros }}</div>
-      <div class="stat-sub">Soit {{ tracker.part_cotisations_pct | pct }} du CA encaissé</div>
+      <div class="stat-value stat-warn">{{ fin.cotisations | euros }}</div>
+      <div class="stat-sub">{{ fin.cotis_pct_ca | pct }} du CA · {{ fin.cotis_pct_benefice | pct }} du bénéfice</div>
     </div>
     <div class="stat">
-      <div class="stat-label">Net après cotisations (estimatif)</div>
-      <div class="stat-value stat-good">{{ tracker.net_apres_cotisations | euros }}</div>
-      <div class="stat-sub">Hors impôt sur le revenu</div>
+      <div class="stat-label">Impôt sur le revenu estimé</div>
+      <div class="stat-value stat-warn">{{ ir.impot | euros }}</div>
+      <div class="stat-sub">Taux moyen {{ ir.taux_moyen | pct }} · tranche à {{ ir.taux_marginal | num }} %</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Reste net après cotisations et impôt</div>
+      <div class="stat-value stat-highlight">{{ fin.net_apres_ir | euros }}</div>
+      <div class="stat-sub">{{ fin.net_pct_ca | pct }} du CA</div>
     </div>
   </div>
 
-  <h2 class="section-title">Position par rapport aux seuils</h2>
+  {% if fin.repartition %}
+  <h2 class="section-title">Où va chaque euro de chiffre d'affaires</h2>
+  <div class="split-bar" role="img" aria-label="Répartition du chiffre d'affaires">
+    {% for p in fin.repartition %}
+      {% if p.pct > 0.05 %}<div class="split-seg seg-{{ p.css }}" style="width: {{ p.pct }}%;" title="{{ p.libelle }} : {{ p.montant | euros }}">{% if p.pct >= 7 %}{{ p.pct | round(0) | int }} %{% endif %}</div>{% endif %}
+    {% endfor %}
+  </div>
+  <div class="split-legend">
+    {% for p in fin.repartition %}
+      <span><i class="dot seg-{{ p.css }}"></i>{{ p.libelle }} : {{ p.montant | euros }} ({{ p.pct | pct }})</span>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Barème de l'impôt sur le revenu : où vous situez-vous ?</h2>
+  <p class="muted small">
+    Revenu imposable estimé : <strong>{{ fin.revenu_imposable | euros }}</strong>
+    ({{ ir.parts | num }} part{{ 's' if ir.parts > 1 else '' }}, soit {{ ir.quotient | euros }} par part).
+    Estimation sur la seule base du revenu de l'entreprise : sans autres revenus du foyer, décote ni plafonnement du quotient familial.
+  </p>
+  <div class="ladder">
+    {% for t in ir.tranches %}
+    <div class="ladder-row {{ 'ladder-current' if t.index == ir.tranche_index and fin.revenu_imposable > 0 else '' }}">
+      <div class="ladder-label">
+        {% if t.haut is not none %}{{ t.bas | euros0 }} → {{ t.haut | euros0 }}{% else %}Au-delà de {{ t.bas | euros0 }}{% endif %}
+      </div>
+      <div class="ladder-rate">{{ t.taux | num }} %</div>
+      <div class="bar"><div class="bar-fill bar-tranche" style="width: {{ t.remplissage }}%;"></div></div>
+      <div class="ladder-tax">{{ (t.impot_par_part * ir.parts) | euros }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% if fin.revenu_imposable > 0 and ir.reste_revenu is not none %}
+    <p class="info-line">
+      Il reste <strong>{{ ir.reste_revenu | euros }}</strong> de revenu imposable
+      (≈ <strong>{{ fin.reste_benefice | euros }}</strong> de bénéfice supplémentaire)
+      avant le passage à la tranche à {{ ir.prochain_taux | int }} %.
+    </p>
+  {% endif %}
+  {% if tracker.projection %}
+    {% set pj = tracker.projection %}
+    <p class="info-line projection">
+      📈 Projection fin {{ tracker.year }} au rythme actuel : CA {{ pj.ca_total | euros }},
+      bénéfice {{ pj.benefice | euros }}, cotisations {{ pj.cotisations | euros }},
+      impôt {{ pj.ir.impot | euros }} (tranche à {{ pj.ir.taux_marginal | int }} %).
+    </p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Seuils à surveiller</h2>
   <div class="seuils-grid">
 
+    {% for cat, titre, base, majore in [
+        ('vente', 'Franchise de TVA : vente de pièces', tracker.seuils.tva_vente_base, tracker.seuils.tva_vente_majore),
+        ('service', "Franchise de TVA : main d'œuvre / services", tracker.seuils.tva_service_base, tracker.seuils.tva_service_majore)] %}
+    {% set st = tracker.tva_status[cat] %}
     <div class="seuil-block">
-      <div class="seuil-title">Franchise TVA — Vente de pièces</div>
-      {% set s1 = tracker.seuils.tva_vente_base %}
-      {% set s2 = tracker.seuils.tva_vente_majore %}
+      <div class="seuil-title">{{ titre }}</div>
+      {% if st.applicable %}
+        <p class="tva-badge tva-badge-on">✅ TVA appliquée automatiquement{% if st.depuis.year > 1970 %} depuis le {{ st.depuis.strftime('%d/%m/%Y') }}{% else %} (option pour la TVA){% endif %}</p>
+      {% else %}
+        <p class="tva-badge tva-badge-off">🟢 Franchise en base : aucune TVA facturée</p>
+      {% endif %}
       <div class="seuil-row">
-        <span>Seuil de base : {{ s1.seuil | euros }}</span>
-        <div class="bar"><div class="bar-fill {{ 'bar-danger' if s1.depasse else 'bar-ok' }}" style="width: {{ s1.pct }}%;"></div></div>
-        <span class="seuil-pct">{{ s1.pct | pct }}</span>
+        <span>Seuil de base : {{ base.seuil | euros0 }}</span>
+        <div class="bar"><div class="bar-fill {{ 'bar-danger' if base.depasse else 'bar-ok' }}" style="width: {{ base.pct }}%;"></div></div>
+        <span class="seuil-pct">{{ base.pct | pct }}</span>
       </div>
       <div class="seuil-row">
-        <span>Seuil majoré : {{ s2.seuil | euros }}</span>
-        <div class="bar"><div class="bar-fill {{ 'bar-danger' if s2.depasse else 'bar-ok' }}" style="width: {{ s2.pct }}%;"></div></div>
-        <span class="seuil-pct">{{ s2.pct | pct }}</span>
+        <span>Seuil majoré : {{ majore.seuil | euros0 }}</span>
+        <div class="bar"><div class="bar-fill {{ 'bar-danger' if majore.depasse else 'bar-ok' }}" style="width: {{ majore.pct }}%;"></div></div>
+        <span class="seuil-pct">{{ majore.pct | pct }}</span>
       </div>
-      {% if s1.depasse %}<p class="warning">⚠️ Seuil de base dépassé : TVA due dès le mois suivant.</p>{% endif %}
-      {% if s2.depasse %}<p class="warning">🚨 Seuil majoré dépassé : TVA due immédiatement.</p>{% endif %}
+      {% if base.depasse and not majore.depasse %}<p class="warning">⚠️ Seuil de base dépassé cette année : la TVA sera appliquée automatiquement dès le 1er janvier prochain.</p>{% endif %}
+      {% if majore.depasse %}<p class="warning">🚨 Seuil majoré dépassé : TVA appliquée automatiquement dès la date de dépassement.</p>{% endif %}
     </div>
+    {% endfor %}
 
     <div class="seuil-block">
-      <div class="seuil-title">Franchise TVA — Main d'œuvre / services</div>
-      {% set s3 = tracker.seuils.tva_service_base %}
-      {% set s4 = tracker.seuils.tva_service_majore %}
+      <div class="seuil-title">Régime réel simplifié (au-delà : réel normal)</div>
+      {% set rg = tracker.seuils.reel_global %}
+      {% set rs = tracker.seuils.reel_service %}
       <div class="seuil-row">
-        <span>Seuil de base : {{ s3.seuil | euros }}</span>
-        <div class="bar"><div class="bar-fill {{ 'bar-danger' if s3.depasse else 'bar-ok' }}" style="width: {{ s3.pct }}%;"></div></div>
-        <span class="seuil-pct">{{ s3.pct | pct }}</span>
+        <span>CA global : {{ rg.seuil | euros0 }}</span>
+        <div class="bar"><div class="bar-fill {{ 'bar-danger' if rg.depasse else 'bar-ok' }}" style="width: {{ rg.pct }}%;"></div></div>
+        <span class="seuil-pct">{{ rg.pct | pct }}</span>
       </div>
       <div class="seuil-row">
-        <span>Seuil majoré : {{ s4.seuil | euros }}</span>
-        <div class="bar"><div class="bar-fill {{ 'bar-danger' if s4.depasse else 'bar-ok' }}" style="width: {{ s4.pct }}%;"></div></div>
-        <span class="seuil-pct">{{ s4.pct | pct }}</span>
+        <span>Dont services : {{ rs.seuil | euros0 }}</span>
+        <div class="bar"><div class="bar-fill {{ 'bar-danger' if rs.depasse else 'bar-ok' }}" style="width: {{ rs.pct }}%;"></div></div>
+        <span class="seuil-pct">{{ rs.pct | pct }}</span>
       </div>
-      {% if s3.depasse %}<p class="warning">⚠️ Seuil de base dépassé : TVA due dès le mois suivant.</p>{% endif %}
-      {% if s4.depasse %}<p class="warning">🚨 Seuil majoré dépassé : TVA due immédiatement.</p>{% endif %}
-    </div>
-
-    <div class="seuil-block">
-      <div class="seuil-title">Plafond micro-entreprise — Global</div>
-      {% set s5 = tracker.seuils.plafond_global %}
-      <div class="seuil-row">
-        <span>Plafond : {{ s5.seuil | euros }}</span>
-        <div class="bar"><div class="bar-fill {{ 'bar-danger' if s5.depasse else 'bar-ok' }}" style="width: {{ s5.pct }}%;"></div></div>
-        <span class="seuil-pct">{{ s5.pct | pct }}</span>
-      </div>
-      {% if s5.depasse %}<p class="warning">🚨 Plafond global dépassé : sortie du régime micro à surveiller.</p>{% endif %}
-    </div>
-
-    <div class="seuil-block">
-      <div class="seuil-title">Plafond micro-entreprise — dont Services</div>
-      {% set s6 = tracker.seuils.plafond_service %}
-      <div class="seuil-row">
-        <span>Plafond : {{ s6.seuil | euros }}</span>
-        <div class="bar"><div class="bar-fill {{ 'bar-danger' if s6.depasse else 'bar-ok' }}" style="width: {{ s6.pct }}%;"></div></div>
-        <span class="seuil-pct">{{ s6.pct | pct }}</span>
-      </div>
-      {% if s6.depasse %}<p class="warning">🚨 Plafond services dépassé.</p>{% endif %}
+      {% if rg.depasse or rs.depasse %}<p class="warning">⚠️ Limite du réel simplifié dépassée : le régime du réel normal s'appliquera (voir avec votre comptable).</p>{% endif %}
     </div>
 
   </div>
@@ -93,56 +160,45 @@
 <section class="chantiers-section">
   <div class="section-header">
     <h2>Chantiers</h2>
-    <a class="btn btn-primary" href="{{ url_for('chantier_nouveau') }}">+ Nouveau chantier</a>
+    <div class="tabs">
+      <a class="tab {{ 'tab-active' if filtre == 'tous' else '' }}" href="{{ url_for('index', annee=tracker.year, filtre='tous') }}">Tous</a>
+      <a class="tab {{ 'tab-active' if filtre == 'commerciaux' else '' }}" href="{{ url_for('index', annee=tracker.year, filtre='commerciaux') }}">Commerciaux</a>
+      <a class="tab {{ 'tab-active' if filtre == 'solidaires' else '' }}" href="{{ url_for('index', annee=tracker.year, filtre='solidaires') }}">Solidaires</a>
+      <a class="btn btn-primary" href="{{ url_for('chantier_nouveau') }}">+ Nouveau chantier</a>
+    </div>
   </div>
 
   {% if chantiers_data|length == 0 %}
-    <p class="empty">Aucun chantier pour le moment. Créez votre premier chantier pour commencer le suivi.</p>
+    <p class="empty">Aucun chantier pour le moment.</p>
   {% else %}
+  <div class="table-wrap">
   <table class="table">
     <thead>
       <tr>
-        <th>Chantier</th>
-        <th>Client</th>
-        <th>Date</th>
-        <th>Statut</th>
-        <th>Total HT</th>
-        <th>Total TTC</th>
-        <th></th>
+        <th>Chantier</th><th>Client</th><th>Km</th><th>Date</th><th>Statut</th>
+        <th class="num">Total HT</th><th class="num">Total TTC</th><th></th>
       </tr>
     </thead>
     <tbody>
       {% for item in chantiers_data %}
+      {% set c = item.chantier %}
       <tr>
         <td>
-          <a href="{{ url_for('chantier_detail', chantier_id=item.chantier.id) }}">
-            {{ item.chantier.nom }}
-          </a>
+          <a href="{{ url_for('chantier_detail', chantier_id=c.id) }}">{{ c.nom }}</a>
+          {% if c.solidaire %}<span class="pill pill-solidaire">Solidaire</span>{% endif %}
         </td>
-        <td>
-          {% if item.chantier.client_id %}
-            <a href="{{ url_for('client_detail', client_id=item.chantier.client_id) }}">
-              {{ item.chantier.client_nom or item.chantier.client or '—' }}
-            </a>
-          {% else %}
-            {{ item.chantier.client or '—' }}
-          {% endif %}
-        </td>
-        <td>{{ item.chantier.date_creation }}</td>
-        <td>
-          <span class="statut statut-{{ item.chantier.statut }}">
-            {{ statut_labels[item.chantier.statut] }}
-          </span>
-        </td>
-        <td>{{ item.totals.total_ht | euros }}</td>
-        <td>{{ item.totals.total_ttc | euros }}</td>
-        <td>
-          <a class="btn btn-small" href="{{ url_for('chantier_detail', chantier_id=item.chantier.id) }}">Ouvrir</a>
-        </td>
+        <td>{{ c.client_nom or c.client or '—' }}</td>
+        <td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>
+        <td>{{ c.date_creation | datefr }}</td>
+        <td><span class="statut statut-{{ c.statut }}">{{ statut_labels[c.statut] }}</span></td>
+        <td class="num">{{ item.totals.total_ht | euros }}</td>
+        <td class="num">{{ item.totals.total_ttc | euros }}</td>
+        <td><a class="btn btn-small" href="{{ url_for('chantier_detail', chantier_id=c.id) }}">Ouvrir</a></td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% endif %}
 </section>
 

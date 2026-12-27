@@ -8,11 +8,13 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="{{ url_for('index') }}">🔧 Suivi Garage</a>
+  <a class="brand" href="{{ url_for('index') }}">🔧 Suivi Garage <small>EI</small></a>
   <nav>
     <a href="{{ url_for('index') }}">Tableau de bord</a>
-    <a href="{{ url_for('clients_list') }}">Clients</a>
     <a href="{{ url_for('chantier_nouveau') }}">+ Nouveau chantier</a>
+    <a href="{{ url_for('clients_liste') }}">Clients</a>
+    <a href="{{ url_for('charges_liste') }}">Charges</a>
+    <a href="{{ url_for('action_sociale') }}">Action sociale</a>
     <a href="{{ url_for('admin') }}">Administration</a>
   </nav>
 </header>
@@ -32,8 +34,9 @@
 </main>
 
 <footer class="footer">
-  Outil de suivi interne — les seuils fiscaux/sociaux affichés sont indicatifs et modifiables dans
-  l'administration ; vérifiez-les auprès de votre expert-comptable ou de l'URSSAF.
+  Outil de suivi interne : les montants affichés (cotisations, impôt, seuils) sont des
+  estimations indicatives, modifiables dans l'administration. Ils ne remplacent ni votre
+  comptabilité ni les conseils de votre expert-comptable.
 </footer>
 </body>
 </html>

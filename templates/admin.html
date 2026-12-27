@@ -4,123 +4,72 @@
 
 <h1>Panneau d'administration</h1>
 <p class="muted">
-  Ajustez ici la marge par défaut, le taux de TVA, les taux de cotisations sociales, les taux
-  horaires prédéfinis, les informations de l'entreprise et les seuils du régime micro-entreprise.
+  Tous les paramètres ci-dessous sont modifiables. Les valeurs préremplies correspondent à la
+  situation 2026 d'une entreprise individuelle au régime réel (artisan). Les cotisations sociales
+  sont une <strong>estimation globale</strong> : ajustez le taux à partir de vos appels de
+  cotisations réels (URSSAF/SSI) ou des conseils de votre expert-comptable.
 </p>
 
-<!-- ========== INFORMATIONS ENTREPRISE ========== -->
 <section class="card">
-  <h2>Informations de l'entreprise (pour les factures PDF)</h2>
-  <form method="post" action="{{ url_for('admin_entreprise') }}" enctype="multipart/form-data" class="settings-form">
-    <div class="settings-group">
-      <div class="setting-row">
-        <label for="entreprise_nom">Nom du garage / entreprise</label>
-        <input type="text" id="entreprise_nom" name="entreprise_nom" value="{{ settings_text.entreprise_nom or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="entreprise_siret">SIRET</label>
-        <input type="text" id="entreprise_siret" name="entreprise_siret" value="{{ settings_text.entreprise_siret or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="entreprise_siren">SIREN</label>
-        <input type="text" id="entreprise_siren" name="entreprise_siren" value="{{ settings_text.entreprise_siren or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="entreprise_adresse">Adresse</label>
-        <input type="text" id="entreprise_adresse" name="entreprise_adresse" value="{{ settings_text.entreprise_adresse or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="entreprise_cp_ville">Code postal + Ville</label>
-        <input type="text" id="entreprise_cp_ville" name="entreprise_cp_ville" value="{{ settings_text.entreprise_cp_ville or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="entreprise_tel">Téléphone</label>
-        <input type="text" id="entreprise_tel" name="entreprise_tel" value="{{ settings_text.entreprise_tel or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="entreprise_email">Email</label>
-        <input type="text" id="entreprise_email" name="entreprise_email" value="{{ settings_text.entreprise_email or '' }}">
-      </div>
-      <div class="setting-row">
-        <label for="logo">Logo (PNG ou JPG)</label>
-        <input type="file" id="logo" name="logo" accept="image/png,image/jpeg">
-        {% if logo_exists %}
-          <p class="muted" style="margin-top:0.3rem;">Un logo est déjà enregistré.</p>
-        {% endif %}
-      </div>
+  <h2>Statut TVA automatique</h2>
+  <p class="muted">
+    La TVA est appliquée automatiquement, catégorie par catégorie, dès que les seuils de
+    franchise sont dépassés. Statut calculé à la date du jour :
+  </p>
+  <div class="tva-status-grid">
+    {% for cat, libelle in [('vente', 'Vente de pièces'), ('service', "Main d'œuvre / services")] %}
+    {% set st = tva_status[cat] %}
+    <div class="tva-status-item">
+      <strong>{{ libelle }}</strong><br>
+      {% if st.applicable %}
+        <span class="tva-badge tva-badge-on">✅ TVA appliquée{% if st.depuis.year > 1970 %} depuis le {{ st.depuis.strftime('%d/%m/%Y') }}{% else %} (option pour la TVA){% endif %}</span>
+      {% else %}
+        <span class="tva-badge tva-badge-off">🟢 Franchise en base (aucune TVA)</span>
+      {% endif %}
     </div>
-    <button type="submit" class="btn btn-primary">Enregistrer les infos entreprise</button>
-  </form>
+    {% endfor %}
+  </div>
+  <p class="muted small" style="margin-top:10px;">
+    Règle (art. 293 B du CGI) : CA de l'année précédente au-dessus du seuil de base → TVA dès le
+    1er janvier ; seuil majoré dépassé en cours d'année → TVA dès la date de dépassement. Les chantiers
+    solidaires ne comptent pas dans ces seuils.
+  </p>
 </section>
 
-<!-- ========== PARAMÈTRES NUMÉRIQUES ========== -->
 <section class="card">
-  <h2>Paramètres généraux</h2>
+  <h2>Paramètres</h2>
   <form method="post" action="{{ url_for('admin_parametres') }}" class="settings-form">
-    <div class="settings-group">
-      <h3>Marge et TVA</h3>
-      {% for key in ["marge_defaut_pct", "tva_rate_pct"] %}
-      <div class="setting-row">
-        <label for="{{ key }}">{{ labels[key][0] }}</label>
-        <div class="input-with-unit">
-          <input type="text" id="{{ key }}" name="{{ key }}" value="{{ settings[key] }}">
-          <span>{{ labels[key][1] }}</span>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
 
     <div class="settings-group">
-      <h3>Taux horaires prédéfinis (main d'œuvre)</h3>
-      {% for key in ["mo_taux_1", "mo_taux_2", "mo_taux_3"] %}
+      <h3>Comptabilisation et option TVA</h3>
       <div class="setting-row">
-        <label for="{{ key }}">{{ labels[key][0] }}</label>
-        <div class="input-with-unit">
-          <input type="text" id="{{ key }}" name="{{ key }}" value="{{ settings[key] }}">
-          <span>{{ labels[key][1] }}</span>
-        </div>
+        <label for="ca_base">Le chiffre d'affaires est reconnu…</label>
+        <select id="ca_base" name="ca_base">
+          <option value="encaissement" {{ 'selected' if settings.ca_base_facturation < 1 else '' }}>à l'encaissement</option>
+          <option value="facturation" {{ 'selected' if settings.ca_base_facturation >= 1 else '' }}>à la facturation</option>
+        </select>
       </div>
-      {% endfor %}
+      <label class="checkbox-label">
+        <input type="checkbox" name="tva_option" {{ 'checked' if settings.tva_option >= 1 else '' }}>
+        <span>Option pour la TVA : renoncer à la franchise en base et facturer la TVA dès maintenant
+        (sinon, l'application passe à la TVA automatiquement selon les seuils).</span>
+      </label>
     </div>
 
+    {% for titre, champs in schema %}
     <div class="settings-group">
-      <h3>Taux de cotisations sociales (URSSAF, % du CA encaissé)</h3>
-      {% for key in ["cotisation_vente_pct", "cotisation_service_pct"] %}
+      <h3>{{ titre }}</h3>
+      {% for key, label, unit in champs %}
       <div class="setting-row">
-        <label for="{{ key }}">{{ labels[key][0] }}</label>
+        <label for="{{ key }}">{{ label }}</label>
         <div class="input-with-unit">
-          <input type="text" id="{{ key }}" name="{{ key }}" value="{{ settings[key] }}">
-          <span>{{ labels[key][1] }}</span>
+          <input type="text" id="{{ key }}" name="{{ key }}" value="{{ settings[key] | plain }}">
+          <span>{{ unit }}</span>
         </div>
       </div>
       {% endfor %}
     </div>
-
-    <div class="settings-group">
-      <h3>Seuils de franchise en base de TVA</h3>
-      {% for key in ["seuil_tva_vente_base", "seuil_tva_vente_majore", "seuil_tva_service_base", "seuil_tva_service_majore"] %}
-      <div class="setting-row">
-        <label for="{{ key }}">{{ labels[key][0] }}</label>
-        <div class="input-with-unit">
-          <input type="text" id="{{ key }}" name="{{ key }}" value="{{ settings[key] }}">
-          <span>{{ labels[key][1] }}</span>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-
-    <div class="settings-group">
-      <h3>Plafonds de chiffre d'affaires micro-entreprise</h3>
-      {% for key in ["plafond_global", "plafond_service"] %}
-      <div class="setting-row">
-        <label for="{{ key }}">{{ labels[key][0] }}</label>
-        <div class="input-with-unit">
-          <input type="text" id="{{ key }}" name="{{ key }}" value="{{ settings[key] }}">
-          <span>{{ labels[key][1] }}</span>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
+    {% endfor %}
 
     <button type="submit" class="btn btn-primary">Enregistrer les paramètres</button>
   </form>
@@ -130,17 +79,74 @@
   </form>
 </section>
 
+<section class="card">
+  <h2>Informations d'entreprise (affichées sur devis et factures)</h2>
+  <p class="muted">
+    Complétez au minimum votre nom, votre adresse, votre SIRET et votre immatriculation
+    (RM/RCS). La mention « EI » ou « Entrepreneur individuel » doit figurer sur vos documents.
+    Si vous êtes assujetti à la TVA, indiquez aussi votre numéro de TVA intracommunautaire.
+  </p>
+  <form method="post" action="{{ url_for('admin_entreprise') }}" class="settings-form">
+    <div class="two-col">
+      <div>
+        <label for="e_nom">Nom et prénom</label>
+        <input type="text" id="e_nom" name="nom" value="{{ entreprise.nom or '' }}">
+        <label for="e_statut">Mention de statut</label>
+        <input type="text" id="e_statut" name="mention_statut" value="{{ entreprise.mention_statut or '' }}" placeholder="EI ou Entrepreneur individuel">
+        <label for="e_commercial">Nom commercial (optionnel)</label>
+        <input type="text" id="e_commercial" name="nom_commercial" value="{{ entreprise.nom_commercial or '' }}">
+        <label for="e_adresse">Adresse professionnelle</label>
+        <input type="text" id="e_adresse" name="adresse" value="{{ entreprise.adresse or '' }}">
+        <div class="two-col">
+          <div><label for="e_cp">Code postal</label><input type="text" id="e_cp" name="code_postal" value="{{ entreprise.code_postal or '' }}"></div>
+          <div><label for="e_ville">Ville</label><input type="text" id="e_ville" name="ville" value="{{ entreprise.ville or '' }}"></div>
+        </div>
+        <label for="e_tel">Téléphone</label>
+        <input type="text" id="e_tel" name="telephone" value="{{ entreprise.telephone or '' }}">
+        <label for="e_email">Email</label>
+        <input type="text" id="e_email" name="email" value="{{ entreprise.email or '' }}">
+      </div>
+      <div>
+        <label for="e_siret">Numéro SIRET</label>
+        <input type="text" id="e_siret" name="siret" value="{{ entreprise.siret or '' }}">
+        <label for="e_tva">N° de TVA intracommunautaire (si assujetti)</label>
+        <input type="text" id="e_tva" name="tva_intracom" value="{{ entreprise.tva_intracom or '' }}">
+        <label for="e_rcsrm">Immatriculation (RM / RCS)</label>
+        <input type="text" id="e_rcsrm" name="mention_rcs_rm" value="{{ entreprise.mention_rcs_rm or '' }}" placeholder="Ex : RM Lyon">
+        <label for="e_iban">IBAN (optionnel)</label>
+        <input type="text" id="e_iban" name="iban" value="{{ entreprise.iban or '' }}">
+        <label for="e_bic">BIC (optionnel)</label>
+        <input type="text" id="e_bic" name="bic" value="{{ entreprise.bic or '' }}">
+        <label for="e_pf">Préfixe de numérotation des factures</label>
+        <input type="text" id="e_pf" name="prefixe_facture" value="{{ entreprise.prefixe_facture or 'FAC-' }}">
+        <label for="e_pd">Préfixe de numérotation des devis</label>
+        <input type="text" id="e_pd" name="prefixe_devis" value="{{ entreprise.prefixe_devis or 'DEV-' }}">
+        <p class="muted small" style="margin:4px 0 0;">
+          Prochains numéros : {{ entreprise.prefixe_facture }}{{ '%04d'|format(entreprise.compteur_facture or 1) }}
+          (facture) · {{ entreprise.prefixe_devis }}{{ '%04d'|format(entreprise.compteur_devis or 1) }} (devis).
+          La numérotation doit rester continue : ne changez les préfixes qu'en début d'exercice.
+        </p>
+        <label for="e_cond">Conditions de règlement</label>
+        <input type="text" id="e_cond" name="conditions_paiement" value="{{ entreprise.conditions_paiement or '' }}">
+      </div>
+    </div>
+    <label for="e_mentions">Mentions complémentaires (pénalités de retard, assurance, etc.)</label>
+    <textarea id="e_mentions" name="mentions_complementaires" rows="3">{{ entreprise.mentions_complementaires or '' }}</textarea>
+    <button type="submit" class="btn btn-primary">Enregistrer les informations d'entreprise</button>
+  </form>
+</section>
+
 <section class="card danger-card">
   <h2>Zone sensible</h2>
 
   <div class="danger-block">
-    <h3>Remettre à zéro le compteur de chiffre d'affaires</h3>
+    <h3>Remettre à zéro le chiffre d'affaires</h3>
     <p class="muted">
-      Le compteur de CA ne prendra plus en compte que les chantiers encaissés à partir d'aujourd'hui
-      ({{ reset_date.strftime('%d/%m/%Y') if reset_date.year != 1970 else 'jamais réinitialisé' }} = dernière réinitialisation).
+      Le CA, les achats et les charges ne seront comptés qu'à partir d'aujourd'hui
+      ({{ 'dernière remise à zéro : ' ~ reset_date.strftime('%d/%m/%Y') if reset_date.year > 1970 else 'jamais réinitialisé' }}).
       L'historique des chantiers n'est pas supprimé.
     </p>
-    <form method="post" action="{{ url_for('admin_reset_ca') }}" onsubmit="return confirm('Confirmer la remise à zéro du compteur de CA ?');">
+    <form method="post" action="{{ url_for('admin_reset_ca') }}" onsubmit="return confirm('Confirmer la remise à zéro ?');">
       <label for="confirm_reset">Tapez <strong>RESET</strong> pour confirmer</label>
       <input type="text" id="confirm_reset" name="confirmation" placeholder="RESET" required>
       <button type="submit" class="btn btn-warning">Remettre à zéro le CA</button>
@@ -149,14 +155,21 @@
 
   <div class="danger-block">
     <h3>Purger tous les chantiers</h3>
-    <p class="muted">
-      Supprime définitivement tous les chantiers, pièces et lignes de main d'œuvre.
-      Cette action est irréversible.
-    </p>
-    <form method="post" action="{{ url_for('admin_purger') }}" onsubmit="return confirm('Cette action est irréversible. Confirmer la purge complète ?');">
+    <p class="muted">Supprime définitivement chantiers, pièces et main d'œuvre (solidaires inclus). Les compteurs de numérotation sont conservés. Irréversible.</p>
+    <form method="post" action="{{ url_for('admin_purger') }}" onsubmit="return confirm('Action irréversible. Confirmer la purge ?');">
       <label for="confirm_purge">Tapez <strong>PURGER</strong> pour confirmer</label>
       <input type="text" id="confirm_purge" name="confirmation" placeholder="PURGER" required>
-      <button type="submit" class="btn btn-danger">Purger tous les chantiers</button>
+      <button type="submit" class="btn btn-danger">Purger les chantiers</button>
+    </form>
+  </div>
+
+  <div class="danger-block">
+    <h3>Purger toutes les charges</h3>
+    <p class="muted">Supprime définitivement toutes les charges d'exploitation saisies. Irréversible.</p>
+    <form method="post" action="{{ url_for('admin_purger_charges') }}" onsubmit="return confirm('Action irréversible. Confirmer la purge des charges ?');">
+      <label for="confirm_purge_c">Tapez <strong>PURGER</strong> pour confirmer</label>
+      <input type="text" id="confirm_purge_c" name="confirmation" placeholder="PURGER" required>
+      <button type="submit" class="btn btn-danger">Purger les charges</button>
     </form>
   </div>
 </section>
