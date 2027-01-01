@@ -1,81 +1,105 @@
-# Suivi Garage — Chiffre d'affaires & seuils micro-entreprise
+# Gestion Devis — devis, factures et suivi fiscal
 
-Application web locale (Flask + SQLite) pour un garagiste en micro-entreprise / auto-entrepreneur,
-permettant de gérer les chantiers, calculer le prix facturé des pièces avec une marge ajustable,
-suivre le total HT/TTC de chaque chantier, et anticiper les seuils fiscaux et sociaux du régime
-micro-entreprise.
-
-## Installation
-
-```bash
-python -m venv venv
-source venv/bin/activate   # Windows : venv\Scripts\activate
-pip install -r requirements.txt
-```
+Application web locale (Python / Flask / SQLite) pour une entreprise individuelle, au **régime
+réel** ou en **micro-entreprise** (choix dans l'administration) : dossiers, devis et factures PDF,
+charges, chiffre d'affaires, cotisations sociales, impôt sur le revenu, seuils de TVA et de régime,
+et une section **Action sociale** pour les commandes solidaires. Les taux micro couvrent la vente
+et les services BIC (pas les professions libérales BNC).
 
 ## Lancement
 
+### En local
 ```bash
-python app.py
+python -m venv venv && source venv/bin/activate    # Windows : venv\Scripts\activate
+pip install -r requirements.txt
+python app.py                                      # http://127.0.0.1:5000
 ```
+La base `gestion.db` est créée (un `garage.db` existant reste utilisé) au premier lancement. Variables facultatives : `GARAGE_DB_PATH`
+(emplacement de la base), `HOST`, `PORT`, `SECRET_KEY`, `APP_USER` / `APP_PASSWORD`.
 
-Puis ouvrez votre navigateur à l'adresse : http://127.0.0.1:5000
+### Avec Docker
+```bash
+cp .env.example .env        # puis adaptez-le (mot de passe notamment)
+docker compose up -d --build
+```
+Ouvrez http://127.0.0.1:5000. La base vit dans le volume `garage_data` (montée sur `/data`) :
+elle survit aux mises à jour. Sauvegarde :
+`docker compose cp app:/data/garage.db ./sauvegarde.db`.
 
-La base de données `garage.db` (SQLite) est créée automatiquement au premier lancement, dans le
-même dossier que `app.py`.
+**Sécurité** : l'application n'a pas de comptes utilisateurs. Par défaut, `docker-compose.yml`
+la publie uniquement sur `127.0.0.1`. Si vous l'ouvrez sur votre réseau, renseignez `APP_USER` et
+`APP_PASSWORD` (authentification HTTP Basic) et placez-la derrière HTTPS (reverse proxy).
+
+### Mise à jour depuis la version micro-entreprise
+Placez votre ancien `garage.db` à côté de `app.py` (ou pointez `GARAGE_DB_PATH` dessus) : la
+migration est automatique, sans perte. Les dossiers « brouillon » deviennent des « devis ».
 
 ## Fonctionnalités
 
-- **Chantiers** : création, consultation, suppression, statut (brouillon / facturé / encaissé).
-- **Pièces** : nom, prix d'achat, marge (%) — utilise la marge par défaut si non renseignée — et
-  prix facturé calculé automatiquement (modifiable manuellement si besoin).
-- **Main d'œuvre** : description, heures, taux horaire, montant (calculé automatiquement ou
-  modifiable manuellement).
-- **Totaux** : total HT, montant de TVA, total TTC, marge brute réalisée sur les pièces.
-- **Tracker de chiffre d'affaires** : CA encaissé dans l'année (basé sur les chantiers au statut
-  "Encaissé"), séparé en part "vente de pièces" et part "main d'œuvre / services", avec :
-  - la part de CA prélevée par les cotisations sociales,
-  - le revenu net estimatif après cotisations,
-  - la position par rapport aux seuils de franchise en base de TVA (vente et services, seuils
-    de base et majorés),
-  - la position par rapport aux plafonds de chiffre d'affaires du régime micro-entreprise
-    (plafond global et plafond "services").
-- **Panneau d'administration** :
-  - ajustement de la marge par défaut et du taux de TVA,
-  - ajustement des taux de cotisations sociales (vente / services),
-  - ajustement de tous les seuils (franchise TVA, plafonds de CA),
-  - réinitialisation aux valeurs par défaut 2026,
-  - remise à zéro du compteur de CA (l'historique des chantiers est conservé, seule la date de
-    départ du calcul du CA est réinitialisée),
-  - purge complète des chantiers (suppression définitive, avec confirmation textuelle).
+- **Dossiers** : états *Devis → Facturé → Encaissé*, kilométrage en option, fournitures
+  (prix d'achat + marge, prix facturé calculé ou saisi), main d'œuvre (heures × taux ou montant),
+  totaux HT/TVA/TTC.
+- **Devis et factures PDF** : numérotation séquentielle continue distincte (DEV-0001 /
+  FAC-0001), kilométrage, mentions légales, zone « bon pour accord » sur les devis, validité
+  configurable. Le numéro et la date sont figés à la première génération.
+- **Clients** : carnet d'adresses, sélection automatique sur un dossier, et **suivi client**
+  (tous les dossiers du client, solidaires inclus, montants, dernier kilométrage).
+- **Commandes solidaires** : case à cocher sur le dossier. Elles passent par les mêmes états
+  (devis, facturé, encaissé) mais **ne comptent pas dans le CA** (ni dans les seuils de TVA, le
+  bénéfice, les cotisations, l'impôt). Elles sont synthétisées dans **Action sociale** (nombre,
+  valeur HT par état, coût des fournitures, heures, clients concernés) et restent visibles dans le
+  suivi client et la liste des dossiers (filtre *Solidaires*).
+- **Charges** : saisie des dépenses d'exploitation par catégorie (assurance, loyer, outillage…).
+- **Tableau de bord** : CA, achats et charges, bénéfice, cotisations (part du CA et du bénéfice),
+  impôt estimé, reste net, répartition de chaque euro de CA, **barème de l'impôt par tranche**
+  (reste avant la tranche suivante, projection de fin d'année), seuils de TVA et du réel simplifié.
+- **TVA automatique** : franchise en base tant que les seuils ne sont pas dépassés, TVA appliquée
+  ensuite sans intervention (voir plus bas). Une option permet de choisir la TVA d'office.
+- **Administration** : tous les paramètres (marge, TVA, cotisations, barème IR, seuils), informations
+  d'entreprise des documents, remise à zéro du CA, purge des dossiers, purge des charges.
 
-## Valeurs préremplies (France, régime micro-entreprise, situation 2026)
+## Règles de calcul
 
-Ces valeurs sont **indicatives** et **modifiables** à tout moment dans le panneau
-d'administration. Elles évoluent régulièrement — vérifiez-les auprès de votre expert-comptable
-ou de l'URSSAF avant de vous en servir pour vos déclarations réelles.
-
-| Paramètre | Valeur par défaut |
+| Élément | Calcul |
 |---|---|
-| Marge par défaut sur les pièces | 30 % |
-| Taux de TVA | 20 % |
-| Cotisations sociales — vente de pièces (BIC vente de marchandises) | 12,3 % |
-| Cotisations sociales — main d'œuvre (BIC prestations de services artisanales) | 21,2 % |
-| Franchise TVA vente — seuil de base | 91 900 € |
-| Franchise TVA vente — seuil majoré | 101 000 € |
-| Franchise TVA services — seuil de base | 36 800 € |
-| Franchise TVA services — seuil majoré | 39 100 € |
-| Plafond CA micro-entreprise — global (activité mixte) | 188 700 € |
-| Plafond CA micro-entreprise — dont services | 77 700 € |
+| CA | Somme HT des dossiers encaissés (ou facturés, au choix en administration), hors solidaires |
+| Bénéfice | CA − coût d'achat des fournitures − charges déductibles |
+| Cotisations | Bénéfice × taux global estimé (0 si bénéfice négatif) |
+| Revenu imposable | Bénéfice − cotisations × (1 − part non déductible) |
+| Impôt | Barème progressif appliqué au revenu imposable ÷ nombre de parts, × parts |
+| Charges et TVA | En franchise, la TVA payée sur une charge est un coût ; si assujetti, seul le HT est déduit |
+| TVA (art. 293 B CGI) | CA N-1 > seuil de base → TVA dès le 1er janvier ; CA cumulé > seuil majoré → TVA dès la date de dépassement ; calculé séparément pour les fournitures et la main d'œuvre |
 
-## Notes de fonctionnement
+## Valeurs par défaut (modifiables) et sources
 
-- Le chiffre d'affaires n'est comptabilisé dans le tracker que pour les chantiers passés au
-  statut **"Encaissé"** (le régime micro-entreprise fonctionne en encaissements réels, pas en
-  facturation). La date prise en compte est la date d'encaissement (renseignée automatiquement au
-  moment du changement de statut).
-- Un chantier "mixte" (pièces + main d'œuvre) alimente les deux compteurs (vente et services)
-  séparément, ce qui permet de suivre correctement les deux jeux de seuils.
-- "Purger les chantiers" supprime définitivement toutes les données ; "Remettre à zéro le CA" ne
-  supprime rien mais démarre un nouveau comptage à partir de la date du jour (utile en début
-  d'année civile par exemple).
+| Paramètre | Valeur | Remarque |
+|---|---|---|
+| Barème IR (par part) | 0 % jusqu'à 11 855 € · 11 % jusqu'à 30 230 € · 30 % jusqu'à 86 438 € · 41 % jusqu'à 185 919 € · 45 % au-delà | Revenus 2026, adopté le 18/12/2026 (loi de finances pour 2027). Vérifiez la promulgation. Revenus 2025 : 11 600 / 29 579 / 84 577 / 181 917 € |
+| Réel simplifié | 945 000 € (global) · 286 000 € (services) | BOFiP, valable 2026-2028 |
+| Franchise de TVA | 85 000 € / 93 500 € (vente) · 37 500 € / 41 250 € (services) | Art. 293 B du CGI |
+| Cotisations sociales | **35 % du bénéfice** | **Estimation** : la fourchette courante est de 30 à 45 % selon le bénéfice et la situation. Calez ce taux sur vos appels de cotisations réels |
+| Marge sur fournitures | 30 % | |
+
+## Limites à connaître
+
+- Les montants de cotisations et d'impôt sont des **estimations** : pas de cotisations minimales, de
+  cotisations de début d'activité, d'ACRE, de décote, de plafonnement du quotient familial ni des
+  autres revenus du foyer.
+- L'application calcule la TVA des documents mais **ne tient pas la comptabilité de TVA**
+  (TVA collectée / déductible, déclarations CA3/CA12).
+- Pas d'amortissements, de stocks ni de comptabilité d'engagement complète.
+- **Commandes solidaires** : l'outil les exclut du CA comme demandé. Si elles donnent lieu à de
+  vrais encaissements, leur traitement comptable et fiscal doit être confirmé avec votre
+  expert-comptable.
+- Ne remplace pas un expert-comptable : vérifiez seuils et taux, qui évoluent chaque année.
+
+## Tests
+```bash
+pip install pymupdf        # facultatif : vérifie aussi le contenu des PDF
+python -m unittest discover -s tests -v
+```
+
+## Structure
+`app.py` (routes) · `db.py` (schéma, migrations, paramètres) · `fiscal.py` (calculs) ·
+`documents.py` (PDF) · `wsgi.py` (gunicorn) · `templates/` · `static/` · `tests/` ·
+`Dockerfile` · `docker-compose.yml`

@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Action sociale — Gestion Devis{% endblock %}
+{% block content %}
+
+<div class="section-header">
+  <h1>🤝 Action sociale</h1>
+  <form method="get" action="{{ url_for('action_sociale') }}" class="year-form">
+    <label for="annee">Période</label>
+    <select id="annee" name="annee" onchange="this.form.submit()">
+      <option value="toutes" {{ 'selected' if year is none else '' }}>Toutes les années</option>
+      {% for a in annees %}<option value="{{ a }}" {{ 'selected' if a == year else '' }}>{{ a }}</option>{% endfor %}
+    </select>
+  </form>
+</div>
+<p class="muted">
+  Les commandes solidaires (tous états : devis, facturé, encaissé) sont regroupées ici.
+  Elles ne sont <strong>pas</strong> comptées dans le chiffre d'affaires, les seuils de TVA,
+  le bénéfice, les cotisations ni l'impôt estimés du tableau de bord.
+</p>
+
+<section class="totals-card">
+  <div class="stat">
+    <div class="stat-label">Commandes solidaires</div>
+    <div class="stat-value">{{ synthese.nb }}</div>
+    <div class="stat-sub">{{ synthese.nb_clients }} client{{ 's' if synthese.nb_clients > 1 else '' }} concerné{{ 's' if synthese.nb_clients > 1 else '' }}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Valeur des prestations (HT)</div>
+    <div class="stat-value stat-highlight">{{ synthese.valeur_ht | euros }}</div>
+    <div class="stat-sub">fournitures + main d'œuvre, tous états</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Coût d'achat des fournitures</div>
+    <div class="stat-value">{{ synthese.achats | euros }}</div>
+    <div class="stat-sub">marge sur fournitures : {{ synthese.marge_pieces | euros }}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">Heures de main d'œuvre</div>
+    <div class="stat-value">{{ synthese.heures | num }} h</div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Par état</h2>
+  <div class="tracker-grid">
+    {% for statut in ['devis', 'facture', 'encaisse'] %}
+    <div class="stat">
+      <div class="stat-label">{{ statut_labels[statut] }}</div>
+      <div class="stat-value">{{ synthese.par_statut[statut].valeur_ht | euros }}</div>
+      <div class="stat-sub">{{ synthese.par_statut[statut].nb }} commande{{ 's' if synthese.par_statut[statut].nb > 1 else '' }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Commandes solidaires</h2>
+  {% if synthese.chantiers|length == 0 %}
+    <p class="empty">Aucune commande solidaire sur cette période. Cochez « Commande solidaire » à la création d'un dossier, ou sur sa fiche.</p>
+  {% else %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>Date</th><th>Dossier</th><th>Client</th>{% if suivi_km %}<th>Km</th>{% endif %}<th>Statut</th><th class="num">Valeur HT</th></tr></thead>
+    <tbody>
+    {% for l in synthese.chantiers %}
+      {% set c = l.chantier %}
+      <tr>
+        <td>{{ c.date_creation | datefr }}</td>
+        <td><a href="{{ url_for('chantier_detail', chantier_id=c.id) }}">{{ c.nom }}</a></td>
+        <td>
+          {% if c.client_id %}<a href="{{ url_for('client_suivi', client_id=c.client_id) }}">{{ c.client_nom or c.client }}</a>
+          {% else %}{{ c.client_nom or c.client or '—' }}{% endif %}
+        </td>
+        {% if suivi_km %}<td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>{% endif %}
+        <td><span class="statut statut-{{ c.statut }}">{{ statut_labels[c.statut] }}</span></td>
+        <td class="num">{{ l.total_ht | euros }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+{% endblock %}
