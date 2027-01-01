@@ -1,7 +1,7 @@
 services:
-  garage:
+  app:
     image: ghcr.io/bolo101/gestiondevis:latest
-    container_name: suivi-garage
+    container_name: gestion-devis
     restart: unless-stopped
     ports:
       # Accessible uniquement depuis cette machine. Pour l'ouvrir sur votre réseau local,

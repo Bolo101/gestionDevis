@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Charges — Suivi Garage{% endblock %}
+{% block title %}Charges — Gestion Devis{% endblock %}
 {% block content %}
 
 <div class="section-header">
@@ -12,8 +12,8 @@
   </form>
 </div>
 <p class="muted">
-  Saisissez ici les dépenses de l'entreprise (hors achat des pièces, déjà saisi sur chaque chantier).
-  Elles viennent en déduction du bénéfice. Tant que vous n'êtes pas assujetti à la TVA, la TVA payée
+  Saisissez ici les dépenses de l'entreprise (hors achat des fournitures, déjà saisi sur chaque dossier).
+  {% if mode_micro %}En micro-entreprise, elles ne réduisent ni les cotisations ni l'impôt : elles servent à calculer votre reste net.{% else %}Elles viennent en déduction du bénéfice.{% endif %} Tant que vous n'êtes pas assujetti à la TVA, la TVA payée
   est comptée dans le coût ; une fois assujetti, seul le montant HT est déduit.
   {% if reset_date.year > 1970 %}Seules les charges postérieures au {{ reset_date.strftime('%d/%m/%Y') }} (dernière remise à zéro) sont comptées.{% endif %}
 </p>

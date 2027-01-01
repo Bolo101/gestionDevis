@@ -167,7 +167,7 @@ def build_document_pdf(kind, chantier, totals, entreprise, numero, date_doc, val
         pdf.cell(col_widths[3], 7, euros(m["montant"]), border=1, align="R")
         pdf.ln()
     if not totals["pieces"] and not totals["mo"]:
-        pdf.cell(sum(col_widths), 7, "Aucune ligne saisie sur ce chantier.", border=1)
+        pdf.cell(sum(col_widths), 7, "Aucune ligne saisie sur ce dossier.", border=1)
         pdf.ln()
 
     assurer_place(40)  # garde le bloc des totaux groupé

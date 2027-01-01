@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ chantier.nom }} — Chantier{% endblock %}
+{% block title %}{{ chantier.nom }} — Dossier{% endblock %}
 {% block content %}
 
 <div class="chantier-header">
@@ -33,7 +33,7 @@
 
 {% if chantier.solidaire %}
 <div class="banner banner-solidaire">
-  🤝 <strong>Commande solidaire</strong> : ce chantier n'est pas compté dans le chiffre d'affaires,
+  🤝 <strong>Commande solidaire</strong> : ce dossier n'est pas compté dans le chiffre d'affaires,
   les seuils ni le bénéfice. Il apparaît dans la section
   <a href="{{ url_for('action_sociale') }}">Action sociale</a> et dans le suivi du client.
 </div>
@@ -42,7 +42,7 @@
 <section class="card">
   <div class="two-col">
     <form method="post" action="{{ url_for('chantier_statut', chantier_id=chantier.id) }}" class="statut-form">
-      <h2>État du chantier</h2>
+      <h2>État du dossier</h2>
       <label for="statut">Statut</label>
       <select id="statut" name="statut">
         {% for s in statuts %}
@@ -56,12 +56,14 @@
     </form>
 
     <form method="post" action="{{ url_for('chantier_infos', chantier_id=chantier.id) }}">
-      <h2>Chantier et véhicule</h2>
-      <label for="i_nom">Nom du chantier</label>
+      <h2>Dossier</h2>
+      <label for="i_nom">Nom du dossier</label>
       <input type="text" id="i_nom" name="nom" value="{{ chantier.nom }}" required>
-      <label for="i_km">Kilométrage du véhicule (km)</label>
+{% if suivi_km %}
+      <label for="i_km">Kilométrage (km)</label>
       <input type="text" inputmode="numeric" id="i_km" name="kilometrage"
              value="{{ chantier.kilometrage if chantier.kilometrage is not none else '' }}" placeholder="Ex : 128500">
+{% endif %}
       <label class="checkbox-label">
         <input type="checkbox" name="solidaire" {{ 'checked' if chantier.solidaire else '' }}>
         <span>Commande solidaire (exclue du CA, suivie en Action sociale)</span>
@@ -151,15 +153,15 @@
 
 <section class="totals-card">
   <div class="stat">
-    <div class="stat-label">Pièces (achat)</div>
+    <div class="stat-label">Fournitures (achat)</div>
     <div class="stat-value">{{ totals.total_pieces_achat | euros }}</div>
   </div>
   <div class="stat">
-    <div class="stat-label">Pièces (facturé)</div>
+    <div class="stat-label">Fournitures (facturé)</div>
     <div class="stat-value">{{ totals.total_pieces_facture | euros }}</div>
   </div>
   <div class="stat">
-    <div class="stat-label">Marge sur pièces</div>
+    <div class="stat-label">Marge sur fournitures</div>
     <div class="stat-value stat-good">{{ totals.marge_brute | euros }}</div>
   </div>
   <div class="stat">
@@ -178,7 +180,7 @@
       {% if totals.tva_vente_applicable == totals.tva_service_applicable %}
         {% if totals.tva_vente_applicable %}Appliquée automatiquement{% else %}Franchise en base : art. 293 B du CGI{% endif %}
       {% else %}
-        Pièces : {{ 'TVA' if totals.tva_vente_applicable else 'franchise' }}
+        Fournitures : {{ 'TVA' if totals.tva_vente_applicable else 'franchise' }}
         · MO : {{ 'TVA' if totals.tva_service_applicable else 'franchise' }}
       {% endif %}
     </div>
@@ -191,12 +193,12 @@
 
 <section class="two-col">
   <div class="card">
-    <h2>Pièces</h2>
+    <h2>Fournitures</h2>
     {% if totals.pieces|length == 0 %}
-      <p class="empty">Aucune pièce ajoutée.</p>
+      <p class="empty">Aucune fourniture ajoutée.</p>
     {% else %}
       <table class="table small">
-        <thead><tr><th>Pièce</th><th class="num">Achat</th><th class="num">Marge</th><th class="num">Facturé</th><th></th></tr></thead>
+        <thead><tr><th>Fourniture</th><th class="num">Achat</th><th class="num">Marge</th><th class="num">Facturé</th><th></th></tr></thead>
         <tbody>
         {% for p in totals.pieces %}
           <tr>
@@ -205,7 +207,7 @@
             <td class="num">{{ p.marge_pct | pct }}</td>
             <td class="num">{{ p.prix_facture | euros }}</td>
             <td>
-              <form method="post" action="{{ url_for('piece_supprimer', piece_id=p.id) }}" onsubmit="return confirm('Supprimer cette pièce ?');">
+              <form method="post" action="{{ url_for('piece_supprimer', piece_id=p.id) }}" onsubmit="return confirm('Supprimer cette fourniture ?');">
                 <button type="submit" class="btn btn-small btn-danger">Suppr.</button>
               </form>
             </td>
@@ -215,9 +217,9 @@
       </table>
     {% endif %}
 
-    <h3>Ajouter une pièce</h3>
+    <h3>Ajouter une fourniture</h3>
     <form method="post" action="{{ url_for('piece_ajouter', chantier_id=chantier.id) }}" class="inline-form">
-      <label for="p_nom">Nom de la pièce</label>
+      <label for="p_nom">Nom de la fourniture</label>
       <input type="text" id="p_nom" name="nom" placeholder="Ex : Plaquettes de frein" required>
       <label for="p_achat">Prix d'achat (€)</label>
       <input type="text" id="p_achat" name="prix_achat" placeholder="Ex : 45,00" required>
@@ -225,7 +227,7 @@
       <input type="text" id="p_marge" name="marge_pct" placeholder="Ex : 30">
       <label for="p_facture">Prix facturé (€ HT), vide = calcul automatique (achat + marge)</label>
       <input type="text" id="p_facture" name="prix_facture" placeholder="Calcul automatique si vide">
-      <button type="submit" class="btn btn-primary">Ajouter la pièce</button>
+      <button type="submit" class="btn btn-primary">Ajouter la fourniture</button>
     </form>
   </div>
 
@@ -271,7 +273,7 @@
 
 <section class="danger-zone">
   <form method="post" action="{{ url_for('chantier_supprimer', chantier_id=chantier.id) }}" onsubmit="return confirm('Supprimer définitivement ce chantier ?');">
-    <button type="submit" class="btn btn-danger">Supprimer ce chantier</button>
+    <button type="submit" class="btn btn-danger">Supprimer ce dossier</button>
   </form>
   <a class="btn btn-ghost" href="{{ url_for('index') }}">← Retour au tableau de bord</a>
 </section>

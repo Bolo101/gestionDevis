@@ -18,7 +18,11 @@ if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("GARAGE_DB_PATH") or (BASE_DIR / "garage.db"))
+_ancienne = BASE_DIR / "garage.db"
+_nouvelle = BASE_DIR / "gestion.db"
+# Une base créée avant le changement de nom reste utilisée telle quelle
+_defaut = _ancienne if _ancienne.exists() and not _nouvelle.exists() else _nouvelle
+DB_PATH = Path(os.environ.get("GARAGE_DB_PATH") or _defaut)
 
 STATUTS = ["devis", "facture", "encaisse"]
 STATUT_LABELS = {"devis": "Devis", "facture": "Facturé", "encaisse": "Encaissé"}
@@ -70,13 +74,24 @@ DEFAULT_SETTINGS = {
     "seuil_reel_global": 945000.0,
     "seuil_reel_service": 286000.0,
 
+    # Micro-entreprise (1 = mode micro, 0 = EI au réel)
+    "regime_micro": 0.0,
+    "suivi_km": 0.0,               # 1 = champ kilométrage (activités liées aux véhicules)
+    "micro_cotis_vente_pct": 12.3, "micro_cotis_service_pct": 21.2,
+    "micro_cfp_pct": 0.3,          # formation professionnelle, artisan
+    "micro_cma_vente_pct": 0.22, "micro_cma_service_pct": 0.48,  # chambre de métiers
+    "micro_abattement_vente_pct": 71.0, "micro_abattement_service_pct": 50.0,
+    "micro_vfl": 0.0,              # 1 = versement libératoire
+    "micro_vfl_vente_pct": 1.0, "micro_vfl_service_pct": 1.7,
+    "micro_plafond_global": 203100.0, "micro_plafond_service": 83600.0,
+
     # Devis
     "devis_validite_jours": 30.0,
 }
 
 SETTINGS_SCHEMA = [
     ("Marge et TVA", [
-        ("marge_defaut_pct", "Marge par défaut sur les pièces", "%"),
+        ("marge_defaut_pct", "Marge par défaut sur les fournitures", "%"),
         ("tva_rate_pct", "Taux de TVA appliqué une fois la franchise dépassée", "%"),
     ]),
     ("Cotisations sociales (estimation)", [
@@ -94,14 +109,27 @@ SETTINGS_SCHEMA = [
         ("ir_taux_5", "Tranche 5 (au-delà) : taux", "%"),
     ]),
     ("Franchise en base de TVA", [
-        ("seuil_tva_vente_base", "Seuil de base : vente de pièces", "€"),
-        ("seuil_tva_vente_majore", "Seuil majoré : vente de pièces", "€"),
+        ("seuil_tva_vente_base", "Seuil de base : vente de fournitures", "€"),
+        ("seuil_tva_vente_majore", "Seuil majoré : vente de fournitures", "€"),
         ("seuil_tva_service_base", "Seuil de base : main d'œuvre / services", "€"),
         ("seuil_tva_service_majore", "Seuil majoré : main d'œuvre / services", "€"),
     ]),
     ("Régime réel simplifié", [
         ("seuil_reel_global", "Limite du réel simplifié : CA global (vente de marchandises)", "€"),
         ("seuil_reel_service", "Limite du réel simplifié : dont prestations de services", "€"),
+    ]),
+    ("Micro-entreprise (mode micro uniquement)", [
+        ("micro_cotis_vente_pct", "Cotisations sur la vente de fournitures", "% du CA"),
+        ("micro_cotis_service_pct", "Cotisations sur la main d'œuvre", "% du CA"),
+        ("micro_cfp_pct", "Contribution à la formation professionnelle", "% du CA"),
+        ("micro_cma_vente_pct", "Taxe chambre de métiers : vente", "% du CA"),
+        ("micro_cma_service_pct", "Taxe chambre de métiers : services", "% du CA"),
+        ("micro_abattement_vente_pct", "Abattement fiscal : vente", "%"),
+        ("micro_abattement_service_pct", "Abattement fiscal : services", "%"),
+        ("micro_vfl_vente_pct", "Versement libératoire : vente", "% du CA"),
+        ("micro_vfl_service_pct", "Versement libératoire : services", "% du CA"),
+        ("micro_plafond_global", "Plafond micro : CA global", "€"),
+        ("micro_plafond_service", "Plafond micro : dont services", "€"),
     ]),
     ("Devis", [
         ("devis_validite_jours", "Durée de validité des devis", "jours"),

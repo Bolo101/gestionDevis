@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Tableau de bord — Suivi Garage{% endblock %}
+{% block title %}Tableau de bord — Gestion Devis{% endblock %}
 {% block content %}
 {% set fin = tracker.fin %}
 {% set ir = fin.ir %}
@@ -21,33 +21,33 @@
       </span>
     </div>
   </div>
-  <p class="muted small">Entreprise individuelle au régime réel · les chantiers solidaires sont exclus de ces chiffres (voir « Action sociale »).</p>
+  <p class="muted small">{{ 'Micro-entreprise' if tracker.micro else 'Entreprise individuelle au régime réel' }} · les dossiers solidaires sont exclus de ces chiffres (voir « Action sociale »).</p>
 
   <div class="tracker-grid">
     <div class="stat">
       <div class="stat-label">Chiffre d'affaires HT</div>
       <div class="stat-value">{{ fin.ca_total | euros }}</div>
-      <div class="stat-sub">Pièces : {{ fin.ca_pieces | euros }} · Main d'œuvre : {{ fin.ca_service | euros }}</div>
+      <div class="stat-sub">Fournitures : {{ fin.ca_pieces | euros }} · Main d'œuvre : {{ fin.ca_service | euros }}</div>
     </div>
     <div class="stat">
-      <div class="stat-label">Achats de pièces + charges</div>
+      <div class="stat-label">Achats de fournitures + charges</div>
       <div class="stat-value">{{ (fin.achats + fin.charges) | euros }}</div>
       <div class="stat-sub">Achats : {{ fin.achats | euros }} · <a href="{{ url_for('charges_liste', annee=tracker.year) }}">Charges</a> : {{ fin.charges | euros }}</div>
     </div>
     <div class="stat">
-      <div class="stat-label">Bénéfice avant cotisations</div>
+      <div class="stat-label">{{ 'Marge après achats et charges' if tracker.micro else 'Bénéfice avant cotisations' }}</div>
       <div class="stat-value {{ 'stat-good' if fin.benefice >= 0 else 'stat-warn' }}">{{ fin.benefice | euros }}</div>
       <div class="stat-sub">Marge brute : {{ fin.marge_brute | euros }}</div>
     </div>
     <div class="stat">
       <div class="stat-label">Cotisations sociales estimées</div>
       <div class="stat-value stat-warn">{{ fin.cotisations | euros }}</div>
-      <div class="stat-sub">{{ fin.cotis_pct_ca | pct }} du CA · {{ fin.cotis_pct_benefice | pct }} du bénéfice</div>
+      <div class="stat-sub">{{ fin.cotis_pct_ca | pct }} du CA · {{ 'calculées sur le CA' if tracker.micro else (fin.cotis_pct_benefice | pct) ~ ' du bénéfice' }}</div>
     </div>
     <div class="stat">
       <div class="stat-label">Impôt sur le revenu estimé</div>
       <div class="stat-value stat-warn">{{ ir.impot | euros }}</div>
-      <div class="stat-sub">Taux moyen {{ ir.taux_moyen | pct }} · tranche à {{ ir.taux_marginal | num }} %</div>
+      <div class="stat-sub">{% if tracker.vfl %}Versement libératoire, calculé sur le CA{% else %}Taux moyen {{ ir.taux_moyen | pct }} · tranche à {{ ir.taux_marginal | num }} %{% endif %}</div>
     </div>
     <div class="stat">
       <div class="stat-label">Reste net après cotisations et impôt</div>
@@ -71,6 +71,7 @@
   {% endif %}
 </section>
 
+{% if not tracker.vfl %}
 <section class="card">
   <h2>Barème de l'impôt sur le revenu : où vous situez-vous ?</h2>
   <p class="muted small">
@@ -93,7 +94,7 @@
   {% if fin.revenu_imposable > 0 and ir.reste_revenu is not none %}
     <p class="info-line">
       Il reste <strong>{{ ir.reste_revenu | euros }}</strong> de revenu imposable
-      (≈ <strong>{{ fin.reste_benefice | euros }}</strong> de bénéfice supplémentaire)
+      {% if fin.reste_benefice is not none %}(≈ <strong>{{ fin.reste_benefice | euros }}</strong> de bénéfice supplémentaire){% endif %}
       avant le passage à la tranche à {{ ir.prochain_taux | int }} %.
     </p>
   {% endif %}
@@ -106,13 +107,14 @@
     </p>
   {% endif %}
 </section>
+{% endif %}
 
 <section class="card">
   <h2>Seuils à surveiller</h2>
   <div class="seuils-grid">
 
     {% for cat, titre, base, majore in [
-        ('vente', 'Franchise de TVA : vente de pièces', tracker.seuils.tva_vente_base, tracker.seuils.tva_vente_majore),
+        ('vente', 'Franchise de TVA : vente de fournitures', tracker.seuils.tva_vente_base, tracker.seuils.tva_vente_majore),
         ('service', "Franchise de TVA : main d'œuvre / services", tracker.seuils.tva_service_base, tracker.seuils.tva_service_majore)] %}
     {% set st = tracker.tva_status[cat] %}
     <div class="seuil-block">
@@ -138,9 +140,9 @@
     {% endfor %}
 
     <div class="seuil-block">
-      <div class="seuil-title">Régime réel simplifié (au-delà : réel normal)</div>
-      {% set rg = tracker.seuils.reel_global %}
-      {% set rs = tracker.seuils.reel_service %}
+      <div class="seuil-title">{{ 'Plafonds de la micro-entreprise' if tracker.micro else 'Régime réel simplifié (au-delà : réel normal)' }}</div>
+      {% set rg = tracker.seuils.regime_global %}
+      {% set rs = tracker.seuils.regime_service %}
       <div class="seuil-row">
         <span>CA global : {{ rg.seuil | euros0 }}</span>
         <div class="bar"><div class="bar-fill {{ 'bar-danger' if rg.depasse else 'bar-ok' }}" style="width: {{ rg.pct }}%;"></div></div>
@@ -151,7 +153,7 @@
         <div class="bar"><div class="bar-fill {{ 'bar-danger' if rs.depasse else 'bar-ok' }}" style="width: {{ rs.pct }}%;"></div></div>
         <span class="seuil-pct">{{ rs.pct | pct }}</span>
       </div>
-      {% if rg.depasse or rs.depasse %}<p class="warning">⚠️ Limite du réel simplifié dépassée : le régime du réel normal s'appliquera (voir avec votre comptable).</p>{% endif %}
+      {% if rg.depasse or rs.depasse %}<p class="warning">⚠️ {{ 'Plafond micro dépassé : deux années de suite au-dessus font sortir du régime.' if tracker.micro else "Limite du réel simplifié dépassée : le régime du réel normal s'appliquera (voir avec votre comptable)." }}</p>{% endif %}
     </div>
 
   </div>
@@ -159,23 +161,23 @@
 
 <section class="chantiers-section">
   <div class="section-header">
-    <h2>Chantiers</h2>
+    <h2>Dossiers</h2>
     <div class="tabs">
       <a class="tab {{ 'tab-active' if filtre == 'tous' else '' }}" href="{{ url_for('index', annee=tracker.year, filtre='tous') }}">Tous</a>
       <a class="tab {{ 'tab-active' if filtre == 'commerciaux' else '' }}" href="{{ url_for('index', annee=tracker.year, filtre='commerciaux') }}">Commerciaux</a>
       <a class="tab {{ 'tab-active' if filtre == 'solidaires' else '' }}" href="{{ url_for('index', annee=tracker.year, filtre='solidaires') }}">Solidaires</a>
-      <a class="btn btn-primary" href="{{ url_for('chantier_nouveau') }}">+ Nouveau chantier</a>
+      <a class="btn btn-primary" href="{{ url_for('chantier_nouveau') }}">+ Nouveau dossier</a>
     </div>
   </div>
 
   {% if chantiers_data|length == 0 %}
-    <p class="empty">Aucun chantier pour le moment.</p>
+    <p class="empty">Aucun dossier pour le moment.</p>
   {% else %}
   <div class="table-wrap">
   <table class="table">
     <thead>
       <tr>
-        <th>Chantier</th><th>Client</th><th>Km</th><th>Date</th><th>Statut</th>
+        <th>Dossier</th><th>Client</th>{% if suivi_km %}<th>Km</th>{% endif %}<th>Date</th><th>Statut</th>
         <th class="num">Total HT</th><th class="num">Total TTC</th><th></th>
       </tr>
     </thead>
@@ -188,7 +190,7 @@
           {% if c.solidaire %}<span class="pill pill-solidaire">Solidaire</span>{% endif %}
         </td>
         <td>{{ c.client_nom or c.client or '—' }}</td>
-        <td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>
+        {% if suivi_km %}<td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>{% endif %}
         <td>{{ c.date_creation | datefr }}</td>
         <td><span class="statut statut-{{ c.statut }}">{{ statut_labels[c.statut] }}</span></td>
         <td class="num">{{ item.totals.total_ht | euros }}</td>

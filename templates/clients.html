@@ -1,12 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Clients — Suivi Garage{% endblock %}
+{% block title %}Clients — Gestion Devis{% endblock %}
 {% block content %}
 
 <h1>Carnet clients</h1>
 <p class="muted">
-  Enregistrez vos clients pour les sélectionner en un clic sur un chantier. Chaque fiche donne
-  accès au <strong>suivi client</strong> : tous ses chantiers (commerciaux et solidaires), son
-  kilométrage et ses montants.
+  Enregistrez vos clients pour les sélectionner en un clic sur un dossier. Chaque fiche donne
+  accès au <strong>suivi client</strong> : tous ses dossiers (commerciaux et solidaires), son
+  suivi et ses montants.
 </p>
 
 <section class="card">
@@ -48,7 +48,7 @@
       <summary>
         {{ c.nom }}{% if c.ville %} — {{ c.ville }}{% endif %}
         <span class="muted small">
-          · {{ c.nb_chantiers }} chantier{{ 's' if c.nb_chantiers > 1 else '' }}
+          · {{ c.nb_chantiers }} dossier{{ 's' if c.nb_chantiers > 1 else '' }}
           {% if c.nb_solidaires %}dont {{ c.nb_solidaires }} solidaire{{ 's' if c.nb_solidaires > 1 else '' }}{% endif %}
         </span>
       </summary>

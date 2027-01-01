@@ -1,10 +1,10 @@
 """Calculs métier : chiffre d'affaires, TVA automatique, bénéfice, cotisations, impôt.
 
 Principes :
-- Les chantiers « solidaires » sont exclus de tous les calculs d'activité (CA, achats,
+- Les dossiers « solidaires » sont exclus de tous les calculs d'activité (CA, achats,
   seuils de TVA, bénéfice, cotisations, impôt). Ils sont suivis à part (Action sociale).
 - Le CA est reconnu à l'encaissement (par défaut) ou à la facturation (paramètre).
-- Bénéfice = CA HT - coût d'achat des pièces - charges déductibles.
+- Bénéfice = CA HT - coût d'achat des fournitures - charges déductibles.
 """
 
 from datetime import date, datetime
@@ -27,7 +27,7 @@ def parse_date(valeur):
 # Montants d'un chantier
 # ---------------------------------------------------------------------------
 def get_chantier_ht_amounts(chantier_id):
-    """Montants HT bruts d'un chantier, sans TVA.
+    """Montants HT bruts d'un dossier, sans TVA.
     Renvoie (total_pieces_facture, total_mo, pieces, mo, total_pieces_achat, total_heures)."""
     conn = get_db()
     pieces = conn.execute(
@@ -50,7 +50,7 @@ def get_chantier_ht_amounts(chantier_id):
 # Entrées de chiffre d'affaires (hors chantiers solidaires)
 # ---------------------------------------------------------------------------
 def ca_recognition_date(chantier, base_facturation):
-    """Date à laquelle un chantier entre dans le CA, ou None s'il n'y est pas encore."""
+    """Date à laquelle un dossier entre dans le CA, ou None s'il n'y est pas encore."""
     statut = chantier["statut"]
     if base_facturation:
         if statut not in ("facture", "encaisse"):
@@ -68,11 +68,13 @@ def invalidate_cache():
 
 
 def get_ca_entries():
-    """Liste triée des chantiers comptés dans le CA :
+    """Liste triée des dossiers comptés dans le CA :
     [{id, date, pieces_ht, mo_ht, achats}]. Mise en cache pendant une requête HTTP."""
     if has_request_context() and "_ca_entries" in g:
         return g._ca_entries
-    base = get_settings().get("ca_base_facturation", 0.0) >= 1.0
+    reglages = get_settings()
+    # La micro-entreprise déclare toujours le CA encaissé
+    base = reglages["ca_base_facturation"] >= 1.0 and reglages["regime_micro"] < 1.0
     rows = get_db().execute("""
         SELECT c.*,
           COALESCE((SELECT SUM(prix_facture) FROM pieces WHERE chantier_id = c.id), 0) AS pieces_ht,
@@ -108,7 +110,7 @@ def _entries_categorie(year, categorie, reset_date):
 # TVA automatique (franchise en base, art. 293 B du CGI)
 # ---------------------------------------------------------------------------
 def get_tva_effective_since(categorie, reference_date):
-    """Date à partir de laquelle la TVA est due pour la catégorie ("vente" = pièces,
+    """Date à partir de laquelle la TVA est due pour la catégorie ("vente" = fournitures,
     "service" = main d'œuvre), ou None si la franchise en base s'applique.
 
     - option pour la TVA activée : TVA due en permanence ;
@@ -292,6 +294,9 @@ def compute_financials(ca_pieces, ca_service, achats, charges, settings):
     marge_brute = ca_total - achats
     benefice = marge_brute - charges
 
+    if settings.get("regime_micro", 0.0) >= 1.0:
+        return _compute_micro(ca_pieces, ca_service, achats, charges, settings)
+
     taux_cotis = settings["cotisation_taux_pct"] / 100.0
     non_deductible = settings["cotisations_non_deductibles_pct"] / 100.0
     cotisations = max(0.0, benefice) * taux_cotis
@@ -308,9 +313,47 @@ def compute_financials(ca_pieces, ca_service, achats, charges, settings):
         if facteur > 0:
             reste_benefice = ir["reste_revenu"] / facteur
 
+    return _resultat(ca_pieces, ca_service, achats, charges, cotisations,
+                     revenu_imposable, ir, reste_benefice)
+
+
+def _compute_micro(ca_pieces, ca_service, achats, charges, s):
+    """Micro-entreprise : tout est calculé sur le CA encaissé. Les achats et charges
+    ne sont pas déductibles, ils ne servent qu'à connaître le reste net réel."""
+    ca = ca_pieces + ca_service
+    cotisations = (
+        ca_pieces * (s["micro_cotis_vente_pct"] + s["micro_cma_vente_pct"])
+        + ca_service * (s["micro_cotis_service_pct"] + s["micro_cma_service_pct"])
+        + ca * s["micro_cfp_pct"]
+    ) / 100.0
+
+    revenu_imposable = 0.0
+    for montant, cle in ((ca_pieces, "vente"), (ca_service, "service")):
+        # Abattement forfaitaire, avec un minimum de 305 €
+        abattement = max(montant * s[f"micro_abattement_{cle}_pct"] / 100.0, min(montant, 305.0))
+        revenu_imposable += montant - abattement
+
+    ir = compute_ir(revenu_imposable, s)
+    if s["micro_vfl"] >= 1.0:
+        ir["impot"] = round((ca_pieces * s["micro_vfl_vente_pct"]
+                             + ca_service * s["micro_vfl_service_pct"]) / 100.0, 2)
+        ir["taux_moyen"] = ir["impot"] / revenu_imposable * 100.0 if revenu_imposable > 0 else 0.0
+
+    return _resultat(ca_pieces, ca_service, achats, charges, cotisations,
+                     revenu_imposable, ir, None)
+
+
+def _resultat(ca_pieces, ca_service, achats, charges, cotisations,
+              revenu_imposable, ir, reste_benefice):
+    ca_total = ca_pieces + ca_service
+    marge_brute = ca_total - achats
+    benefice = marge_brute - charges
+    revenu_net_avant_ir = benefice - cotisations
+    net_apres_ir = revenu_net_avant_ir - ir["impot"]
+
     # Répartition de chaque euro de CA (pour la barre de synthèse)
     postes = [
-        ("Achats de pièces", achats, "achats"),
+        ("Achats de fournitures", achats, "achats"),
         ("Charges", charges, "charges"),
         ("Cotisations sociales", cotisations, "cotis"),
         ("Impôt sur le revenu", ir["impot"], "impot"),
@@ -370,13 +413,14 @@ def compute_tracker(year=None):
         return {"seuil": limite, "valeur": valeur, "pct": _pct(valeur, limite),
                 "depasse": valeur > limite}
 
+    micro = settings["regime_micro"] >= 1.0
     seuils = {
         "tva_vente_base": seuil(ca_p, settings["seuil_tva_vente_base"]),
         "tva_vente_majore": seuil(ca_p, settings["seuil_tva_vente_majore"]),
         "tva_service_base": seuil(ca_s, settings["seuil_tva_service_base"]),
         "tva_service_majore": seuil(ca_s, settings["seuil_tva_service_majore"]),
-        "reel_global": seuil(ca_total, settings["seuil_reel_global"]),
-        "reel_service": seuil(ca_s, settings["seuil_reel_service"]),
+        "regime_global": seuil(ca_total, settings["micro_plafond_global" if micro else "seuil_reel_global"]),
+        "regime_service": seuil(ca_s, settings["micro_plafond_service" if micro else "seuil_reel_service"]),
     }
 
     # Projection de fin d'année au rythme actuel (uniquement pour l'année en cours)
@@ -398,7 +442,9 @@ def compute_tracker(year=None):
         "seuils": seuils,
         "projection": projection,
         "reset_date": reset,
-        "base_facturation": settings.get("ca_base_facturation", 0.0) >= 1.0,
+        "base_facturation": settings["ca_base_facturation"] >= 1.0 and not micro,
+        "micro": micro,
+        "vfl": micro and settings["micro_vfl"] >= 1.0,
         "tva_status": get_tva_status_actuel(),
     }
 
@@ -422,7 +468,7 @@ def annees_disponibles():
 # Action sociale (chantiers solidaires)
 # ---------------------------------------------------------------------------
 def compute_action_sociale(year=None):
-    """Synthèse des chantiers solidaires (tous états confondus). `year=None` : toutes années."""
+    """Synthèse des dossiers solidaires (tous états confondus). `year=None` : toutes années."""
     sql = """
         SELECT c.*,
           COALESCE((SELECT SUM(prix_facture) FROM pieces WHERE chantier_id = c.id), 0) AS pieces_ht,

@@ -3,15 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{% block title %}Suivi Garage{% endblock %}</title>
+<title>{% block title %}Gestion Devis{% endblock %}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="{{ url_for('index') }}">🔧 Suivi Garage <small>EI</small></a>
+  <a class="brand" href="{{ url_for('index') }}">📄 Gestion Devis <small>{{ 'Micro' if mode_micro else 'EI' }}</small></a>
   <nav>
     <a href="{{ url_for('index') }}">Tableau de bord</a>
-    <a href="{{ url_for('chantier_nouveau') }}">+ Nouveau chantier</a>
+    <a href="{{ url_for('chantier_nouveau') }}">+ Nouveau dossier</a>
     <a href="{{ url_for('clients_liste') }}">Clients</a>
     <a href="{{ url_for('charges_liste') }}">Charges</a>
     <a href="{{ url_for('action_sociale') }}">Action sociale</a>

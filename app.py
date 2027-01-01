@@ -1,11 +1,11 @@
 """
-Suivi d'activité - Garage (entreprise individuelle au régime réel)
+Gestion des devis et suivi fiscal (entreprise individuelle au régime réel)
 ===================================================================
 
 Application web locale (Flask + SQLite) permettant à un garagiste exerçant en entreprise
 individuelle (EI) au régime réel de :
-- gérer ses chantiers (devis -> facture -> encaissement), avec le kilométrage du véhicule,
-- saisir pièces (prix d'achat + marge) et main d'œuvre, et générer devis et factures PDF,
+- gérer ses dossiers (devis -> facture -> encaissement), avec le kilométrage du véhicule,
+- saisir fournitures (prix d'achat + marge) et main d'œuvre, et générer devis et factures PDF,
 - tenir un carnet clients avec suivi par client,
 - saisir ses charges d'exploitation,
 - suivre CA, bénéfice, cotisations sociales estimées et impôt sur le revenu (barème progressif),
@@ -69,7 +69,7 @@ def verifier_authentification():
             and secrets.compare_digest((auth.password or "").encode(), APP_PASSWORD.encode())):
         return None
     return Response("Authentification requise.", 401,
-                    {"WWW-Authenticate": 'Basic realm="Suivi Garage"'})
+                    {"WWW-Authenticate": 'Basic realm="Gestion Devis"'})
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +194,7 @@ def chantier_nouveau():
     if request.method == "POST":
         nom = request.form.get("nom", "").strip()
         if not nom:
-            flash("Le nom du chantier est obligatoire.", "error")
+            flash("Le nom du dossier est obligatoire.", "error")
             return redirect(url_for("chantier_nouveau"))
 
         client_id = None
@@ -220,7 +220,7 @@ def chantier_nouveau():
         )
         conn.commit()
         nouveau_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
-        flash("Chantier créé.", "success")
+        flash("Dossier créé.", "success")
         return redirect(url_for("chantier_detail", chantier_id=nouveau_id))
 
     clients = conn.execute("SELECT * FROM clients ORDER BY nom").fetchall()
@@ -231,7 +231,7 @@ def chantier_nouveau():
 def chantier_detail(chantier_id):
     chantier = charger_chantier(chantier_id)
     if chantier is None:
-        flash("Chantier introuvable.", "error")
+        flash("Dossier introuvable.", "error")
         return redirect(url_for("index"))
     clients = get_db().execute("SELECT * FROM clients ORDER BY nom").fetchall()
     return render_template(
@@ -248,7 +248,7 @@ def chantier_detail(chantier_id):
 def chantier_infos(chantier_id):
     nom = request.form.get("nom", "").strip()
     if not nom:
-        flash("Le nom du chantier est obligatoire.", "error")
+        flash("Le nom du dossier est obligatoire.", "error")
         return redirect(url_for("chantier_detail", chantier_id=chantier_id))
     conn = get_db()
     conn.execute(
@@ -257,7 +257,7 @@ def chantier_infos(chantier_id):
          1 if request.form.get("solidaire") == "on" else 0, chantier_id),
     )
     conn.commit()
-    flash("Informations du chantier enregistrées.", "success")
+    flash("Informations du dossier enregistrées.", "success")
     return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
@@ -297,7 +297,7 @@ def chantier_supprimer(chantier_id):
     conn.execute("DELETE FROM main_oeuvre WHERE chantier_id = ?", (chantier_id,))
     conn.execute("DELETE FROM chantiers WHERE id = ?", (chantier_id,))
     conn.commit()
-    flash("Chantier supprimé.", "success")
+    flash("Dossier supprimé.", "success")
     return redirect(url_for("index"))
 
 
@@ -344,13 +344,13 @@ def chantier_client(chantier_id):
 
 
 # ---------------------------------------------------------------------------
-# Pièces et main d'œuvre
+# Fournitures et main d'œuvre
 # ---------------------------------------------------------------------------
 @app.route("/chantier/<int:chantier_id>/piece/ajouter", methods=["POST"])
 def piece_ajouter(chantier_id):
     nom = request.form.get("nom", "").strip()
     if not nom:
-        flash("Le nom de la pièce est obligatoire.", "error")
+        flash("Le nom de la fourniture est obligatoire.", "error")
         return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
     marge_defaut = get_settings()["marge_defaut_pct"]
@@ -370,7 +370,7 @@ def piece_ajouter(chantier_id):
         (chantier_id, nom, prix_achat, marge, round(prix_facture, 2)),
     )
     conn.commit()
-    flash("Pièce ajoutée.", "success")
+    flash("Fourniture ajoutée.", "success")
     return redirect(url_for("chantier_detail", chantier_id=chantier_id))
 
 
@@ -428,7 +428,7 @@ DOCUMENTS = {
 
 
 def attribuer_numero(chantier_id, kind):
-    """Attribue (une seule fois) un numéro séquentiel et continu au document du chantier.
+    """Attribue (une seule fois) un numéro séquentiel et continu au document du dossier.
     L'incrément du compteur et l'enregistrement du numéro se font dans une même transaction,
     pour ne jamais créer de « trou » dans la numérotation."""
     cfg = DOCUMENTS[kind]
@@ -467,7 +467,7 @@ def attribuer_numero(chantier_id, kind):
 def generer_document(chantier_id, kind):
     chantier = charger_chantier(chantier_id)
     if chantier is None:
-        flash("Chantier introuvable.", "error")
+        flash("Dossier introuvable.", "error")
         return redirect(url_for("index"))
     if not (chantier["client_nom"] or "").strip():
         flash("Renseignez d'abord les informations du client avant de générer le document.", "error")
@@ -552,7 +552,7 @@ def clients_supprimer(client_id):
     conn.execute("DELETE FROM clients WHERE id = ?", (client_id,))
     conn.execute("UPDATE chantiers SET client_id = NULL WHERE client_id = ?", (client_id,))
     conn.commit()
-    flash("Client supprimé du carnet d'adresses (les chantiers conservent les informations "
+    flash("Client supprimé du carnet d'adresses (les dossiers conservent les informations "
           "client déjà saisies).", "success")
     return redirect(url_for("clients_liste"))
 
@@ -668,6 +668,14 @@ def action_sociale():
 # ---------------------------------------------------------------------------
 # Administration
 # ---------------------------------------------------------------------------
+@app.context_processor
+def statut_entreprise():
+    reglages = get_settings()
+    suivi_km = reglages["suivi_km"] >= 1.0 or get_db().execute(
+        "SELECT 1 FROM chantiers WHERE kilometrage IS NOT NULL LIMIT 1").fetchone() is not None
+    return {"mode_micro": reglages["regime_micro"] >= 1.0, "suivi_km": suivi_km}
+
+
 @app.route("/admin")
 def admin():
     return render_template(
@@ -690,6 +698,9 @@ def admin_parametres():
             save_setting(key, float(brut.strip().replace(" ", "").replace(",", ".")))
         except ValueError:
             continue
+    save_setting("regime_micro", 1.0 if request.form.get("regime") == "micro" else 0.0)
+    save_setting("suivi_km", 1.0 if request.form.get("suivi_km") == "on" else 0.0)
+    save_setting("micro_vfl", 1.0 if request.form.get("micro_vfl") == "on" else 0.0)
     save_setting("tva_option", 1.0 if request.form.get("tva_option") == "on" else 0.0)
     save_setting("ca_base_facturation", 1.0 if request.form.get("ca_base") == "facturation" else 0.0)
     get_db().commit()
@@ -713,7 +724,8 @@ def admin_entreprise():
 @app.route("/admin/reset_defaults", methods=["POST"])
 def admin_reset_defaults():
     for key, valeur in DEFAULT_SETTINGS.items():
-        save_setting(key, valeur)
+        if key not in ("regime_micro", "suivi_km"):  # réinitialiser les taux ne change pas le statut
+            save_setting(key, valeur)
     get_db().commit()
     flash("Paramètres réinitialisés aux valeurs par défaut 2026.", "success")
     return redirect(url_for("admin"))
@@ -740,7 +752,7 @@ def admin_purger():
     conn.execute("DELETE FROM main_oeuvre")
     conn.execute("DELETE FROM chantiers")
     conn.commit()
-    flash("Tous les chantiers ont été supprimés (les compteurs de numérotation sont conservés).",
+    flash("Tous les dossiers ont été supprimés (les compteurs de numérotation sont conservés).",
           "success")
     return redirect(url_for("admin"))
 

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Action sociale — Suivi Garage{% endblock %}
+{% block title %}Action sociale — Gestion Devis{% endblock %}
 {% block content %}
 
 <div class="section-header">
@@ -27,12 +27,12 @@
   <div class="stat">
     <div class="stat-label">Valeur des prestations (HT)</div>
     <div class="stat-value stat-highlight">{{ synthese.valeur_ht | euros }}</div>
-    <div class="stat-sub">pièces + main d'œuvre, tous états</div>
+    <div class="stat-sub">fournitures + main d'œuvre, tous états</div>
   </div>
   <div class="stat">
-    <div class="stat-label">Coût d'achat des pièces</div>
+    <div class="stat-label">Coût d'achat des fournitures</div>
     <div class="stat-value">{{ synthese.achats | euros }}</div>
-    <div class="stat-sub">marge sur pièces : {{ synthese.marge_pieces | euros }}</div>
+    <div class="stat-sub">marge sur fournitures : {{ synthese.marge_pieces | euros }}</div>
   </div>
   <div class="stat">
     <div class="stat-label">Heures de main d'œuvre</div>
@@ -56,11 +56,11 @@
 <section class="card">
   <h2>Commandes solidaires</h2>
   {% if synthese.chantiers|length == 0 %}
-    <p class="empty">Aucune commande solidaire sur cette période. Cochez « Commande solidaire » à la création d'un chantier, ou sur sa fiche.</p>
+    <p class="empty">Aucune commande solidaire sur cette période. Cochez « Commande solidaire » à la création d'un dossier, ou sur sa fiche.</p>
   {% else %}
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th>Date</th><th>Chantier</th><th>Client</th><th>Km</th><th>Statut</th><th class="num">Valeur HT</th></tr></thead>
+    <thead><tr><th>Date</th><th>Dossier</th><th>Client</th>{% if suivi_km %}<th>Km</th>{% endif %}<th>Statut</th><th class="num">Valeur HT</th></tr></thead>
     <tbody>
     {% for l in synthese.chantiers %}
       {% set c = l.chantier %}
@@ -71,7 +71,7 @@
           {% if c.client_id %}<a href="{{ url_for('client_suivi', client_id=c.client_id) }}">{{ c.client_nom or c.client }}</a>
           {% else %}{{ c.client_nom or c.client or '—' }}{% endif %}
         </td>
-        <td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>
+        {% if suivi_km %}<td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>{% endif %}
         <td><span class="statut statut-{{ c.statut }}">{{ statut_labels[c.statut] }}</span></td>
         <td class="num">{{ l.total_ht | euros }}</td>
       </tr>

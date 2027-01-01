@@ -16,14 +16,14 @@
 
 <section class="totals-card">
   <div class="stat">
-    <div class="stat-label">Chantiers</div>
+    <div class="stat-label">Dossiers</div>
     <div class="stat-value">{{ synthese.nb }}</div>
     <div class="stat-sub">dont {{ synthese.nb_solidaires }} solidaire{{ 's' if synthese.nb_solidaires > 1 else '' }}</div>
   </div>
   <div class="stat">
     <div class="stat-label">Encaissé (HT)</div>
     <div class="stat-value stat-good">{{ synthese.encaisse_ht | euros }}</div>
-    <div class="stat-sub">chantiers commerciaux</div>
+    <div class="stat-sub">dossiers commerciaux</div>
   </div>
   <div class="stat">
     <div class="stat-label">Facturé, à encaisser (HT)</div>
@@ -38,21 +38,23 @@
     <div class="stat-value">{{ synthese.solidaire_ht | euros }}</div>
     <div class="stat-sub">hors chiffre d'affaires</div>
   </div>
+{% if suivi_km %}
   <div class="stat">
     <div class="stat-label">Dernier kilométrage relevé</div>
     <div class="stat-value">{{ synthese.dernier_km | km if synthese.dernier_km is not none else '—' }}</div>
   </div>
+{% endif %}
 </section>
 
 <section class="card">
-  <h2>Historique des chantiers</h2>
+  <h2>Historique des dossiers</h2>
   {% if lignes|length == 0 %}
-    <p class="empty">Aucun chantier pour ce client.</p>
+    <p class="empty">Aucun dossier pour ce client.</p>
   {% else %}
   <div class="table-wrap">
   <table class="table">
     <thead>
-      <tr><th>Date</th><th>Chantier</th><th>Km</th><th>Type</th><th>Statut</th><th>Document</th><th class="num">Total HT</th><th class="num">Total TTC</th></tr>
+      <tr><th>Date</th><th>Dossier</th>{% if suivi_km %}<th>Km</th>{% endif %}<th>Type</th><th>Statut</th><th>Document</th><th class="num">Total HT</th><th class="num">Total TTC</th></tr>
     </thead>
     <tbody>
     {% for l in lignes %}
@@ -60,7 +62,7 @@
       <tr>
         <td>{{ c.date_creation | datefr }}</td>
         <td><a href="{{ url_for('chantier_detail', chantier_id=c.id) }}">{{ c.nom }}</a></td>
-        <td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>
+        {% if suivi_km %}<td>{{ c.kilometrage | km if c.kilometrage is not none else '—' }}</td>{% endif %}
         <td>{% if c.solidaire %}<span class="pill pill-solidaire">Solidaire</span>{% else %}Commercial{% endif %}</td>
         <td><span class="statut statut-{{ c.statut }}">{{ statut_labels[c.statut] }}</span></td>
         <td>{{ c.numero_facture or c.numero_devis or '—' }}</td>

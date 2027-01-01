@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Nouveau chantier{% endblock %}
+{% block title %}Nouveau dossier{% endblock %}
 {% block content %}
 <section class="card form-card">
-  <h1>Nouveau chantier</h1>
+  <h1>Nouveau dossier</h1>
   <form method="post" action="{{ url_for('chantier_nouveau') }}">
-    <label for="nom">Nom du chantier</label>
+    <label for="nom">Nom du dossier</label>
     <input type="text" id="nom" name="nom" placeholder="Ex : Révision complète + freins avant" required>
 
     <label for="client_id">Client existant (optionnel)</label>
@@ -18,8 +18,10 @@
     <label for="client">Ou nom du client (si non enregistré)</label>
     <input type="text" id="client" name="client" placeholder="Nom du client">
 
-    <label for="kilometrage">Kilométrage du véhicule (km)</label>
+{% if suivi_km %}
+    <label for="kilometrage">Kilométrage (km)</label>
     <input type="text" inputmode="numeric" id="kilometrage" name="kilometrage" placeholder="Ex : 128 500">
+{% endif %}
 
     <label class="checkbox-label">
       <input type="checkbox" name="solidaire">
@@ -29,10 +31,10 @@
 
     <p class="muted small">
       Les autres coordonnées du client (adresse, email, SIRET…) se complètent ensuite sur la page
-      du chantier, avant de générer le devis ou la facture.
+      du dossier, avant de générer le devis ou la facture.
     </p>
 
-    <button type="submit" class="btn btn-primary">Créer le chantier</button>
+    <button type="submit" class="btn btn-primary">Créer le dossier</button>
     <a class="btn btn-ghost" href="{{ url_for('index') }}">Annuler</a>
   </form>
 </section>

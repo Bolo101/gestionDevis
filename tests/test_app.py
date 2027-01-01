@@ -55,7 +55,7 @@ class Base(unittest.TestCase):
              client, solidaire, km))
         if pieces:
             self.sql("INSERT INTO pieces (chantier_id, nom, prix_achat, marge_pct, prix_facture) "
-                     "VALUES (?,?,?,?,?)", (cid, "Pièce", achat, 0, pieces))
+                     "VALUES (?,?,?,?,?)", (cid, "Fourniture", achat, 0, pieces))
         if mo:
             self.sql("INSERT INTO main_oeuvre (chantier_id, description, heures, taux_horaire, montant) "
                      "VALUES (?,?,?,?,?)", (cid, "MO", 1, mo, mo))
@@ -134,9 +134,9 @@ class TestDocuments(Base):
     def test_tva_mixte_sur_le_pdf(self):
         self.set_setting("seuil_tva_vente_base", 100)
         self.set_setting("seuil_tva_vente_majore", 200)
-        cid = self.chantier("Dépasse pièces", f"{AN}-03-01", pieces=250, mo=50)
+        cid = self.chantier("Dépasse fournitures", f"{AN}-03-01", pieces=250, mo=50)
         texte = pdf_text(self.client.get(f"/chantier/{cid}/facture").data)
-        self.assertIn("TVA pièces (20 %)", texte)
+        self.assertIn("TVA fournitures (20 %)", texte)
         self.assertIn("TVA main d'œuvre : non applicable", texte)
 
 

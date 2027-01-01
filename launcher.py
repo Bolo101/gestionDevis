@@ -27,7 +27,7 @@ def main():
         webbrowser.open(URL)
         return
     init_db()
-    print(f"Suivi Garage : {URL}")
+    print(f"Gestion Devis : {URL}")
     print(f"Base de données : {DB_PATH}")
     print("Fermez cette fenêtre pour arrêter l'application.")
     if not os.environ.get("NO_BROWSER"):
