@@ -1,6 +1,6 @@
 name: Publication
 
-# Se déclenche quand on pousse un tag de version
+# Se déclenche quand on pousse un tag de version, par exemple v1.0.0
 on:
   push:
     tags: ["v*"]
@@ -19,11 +19,14 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt waitress pyinstaller
       - run: pyinstaller --onefile --name SuiviGarage --add-data "templates:templates" --add-data "static:static" launcher.py
-      - name: Créer la release avec le .exe
+      - name: Publier le .exe dans la release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/SuiviGarage.exe --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/SuiviGarage.exe --clobber
 
   docker:
     runs-on: ubuntu-latest
