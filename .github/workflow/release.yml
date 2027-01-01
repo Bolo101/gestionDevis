@@ -1,0 +1,39 @@
+name: Publication
+
+# Se déclenche quand on pousse un tag de version
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # créer la release
+  packages: write   # publier l'image Docker
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt waitress pyinstaller
+      - run: pyinstaller --onefile --name SuiviGarage --add-data "templates:templates" --add-data "static:static" launcher.py
+      - name: Créer la release avec le .exe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/SuiviGarage.exe --title "$GITHUB_REF_NAME" --generate-notes
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Construire et publier l'image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$IMAGE:$GITHUB_REF_NAME" -t "$IMAGE:latest" .
+          docker push --all-tags "$IMAGE"

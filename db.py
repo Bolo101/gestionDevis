@@ -6,12 +6,18 @@ Le chemin de la base se règle avec la variable d'environnement GARAGE_DB_PATH
 
 import os
 import sqlite3
+import sys
 from datetime import date
 from pathlib import Path
 
 from flask import g
 
-BASE_DIR = Path(__file__).resolve().parent
+# Dans un exécutable PyInstaller, __file__ pointe vers un dossier temporaire :
+# la base doit être placée à côté du .exe.
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("GARAGE_DB_PATH") or (BASE_DIR / "garage.db"))
 
 STATUTS = ["devis", "facture", "encaisse"]
