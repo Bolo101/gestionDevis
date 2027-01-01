@@ -1,7 +1,6 @@
 services:
   garage:
-    build: .
-    image: suivi-garage:latest
+    image: ghcr.io/bolo101/gestiondevis:latest
     container_name: suivi-garage
     restart: unless-stopped
     ports:
